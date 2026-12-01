@@ -1,51 +1,51 @@
 #include <WebServer.h>
 #include <WiFi.h>
 
-#include "control_page.h"
+#include "control_page.h" // Control page HTML
 
 constexpr char kAccessPointName[] = "Castform";
 constexpr char kTestPassphrase[] = "castform-test";
 constexpr int kMaximumAngle = 180;
 constexpr int kAngleStep = 5;
 
-WebServer server(80);
-int commandedAngle = 90;
+WebServer server(80); // Web server on port 80
+int commandedAngle = 90; // Commanded angle in degrees
 bool accessPointReady = false;
 
-bool parseAngle(const String& text, int& angle) {
+bool parseAngle(const String& text, int& angle) { // Parse angle from string
   if (text.isEmpty() || text.length() > 3) {
     return false;
   }
 
-  int value = 0;
+  int value = 0; // Value of angle
   for (size_t index = 0; index < text.length(); ++index) {
-    char digit = text[index];
+    char digit = text[index]; // Digit of angle
     if (digit < '0' || digit > '9') {
       return false;
     }
-    value = value * 10 + (digit - '0');
+    value = value * 10 + (digit - '0'); // Value of angle
   }
 
-  if (value > kMaximumAngle || value % kAngleStep != 0) {
+  if (value > kMaximumAngle || value % kAngleStep != 0) { // Check if angle is valid
     return false;
   }
 
-  angle = value;
+  angle = value; // Set angle
   return true;
 }
 
-void sendControlPage() {
+void sendControlPage() { // Send control page
   server.send_P(200, "text/html; charset=utf-8", kControlPage);
 }
 
-void sendPosition() {
+void sendPosition() { // Send position
   char json[24];
   snprintf(json, sizeof(json), "{\"angle\":%d}", commandedAngle);
-  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Cache-Control", "no-store"); // No caching
   server.send(200, "application/json", json);
 }
 
-void setPosition() {
+void setPosition() { // Set position
   int angle;
   if (!parseAngle(server.arg("angle"), angle)) {
     server.send(400, "text/plain", "Use an angle from 0 to 180 in 5 degree steps.");
@@ -55,24 +55,11 @@ void setPosition() {
   commandedAngle = angle;
   sendPosition();
 }
-void setup() {
+
+void setup() { // Setup
   Serial.begin(115200);
-  delay(2000);
-
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.setSleep(false);
-
-  // 1. Check if the RF hardware can receive nearby 2.4 GHz signals
-  int n = WiFi.scanNetworks();
-  Serial.printf("Nearby 2.4 GHz networks found: %d\n", n);
-  for (int i = 0; i < n && i < 5; ++i) {
-    Serial.printf("  %s (%d dBm)\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i));
-  }
-
-  // 2. Start AP explicitly on channel 6 with reduced TX power
-  accessPointReady = WiFi.softAP(kAccessPointName, kTestPassphrase, 6, 0, 4);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);
-
+  WiFi.mode(WIFI_AP);
+  accessPointReady = WiFi.softAP(kAccessPointName, kTestPassphrase); // Start access point
   if (!accessPointReady) {
     Serial.println("Could not start the Castform Wi-Fi network.");
     return;
