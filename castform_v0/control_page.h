@@ -75,7 +75,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
       <input id="angle" type="range" min="0" max="180" step="5" value="90">
       <div class="scale" aria-hidden="true"><span>0°</span><span>90°</span><span>180°</span></div>
     </fieldset>
-    <p class="mode">V0.1 simulation</p>
+    <p class="mode">V0.2 · Live servo control</p>
   </main>
   <script>
     const controls = document.querySelector("#controls");
@@ -98,7 +98,9 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
       try {
         const response = await fetch("/api/position", options);
         if (!response.ok) {
-          throw new Error("Position request failed");
+          connection.dataset.state = "unavailable";
+          connection.textContent = (await response.text()) || "Board could not handle the request.";
+          return null;
         }
         const { angle: acceptedAngle } = await response.json();
         position.textContent = acceptedAngle + "°";
