@@ -55,11 +55,24 @@ void setPosition() {
   commandedAngle = angle;
   sendPosition();
 }
-
 void setup() {
   Serial.begin(115200);
-  WiFi.mode(WIFI_AP);
-  accessPointReady = WiFi.softAP(kAccessPointName, kTestPassphrase);
+  delay(2000);
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+
+  // 1. Check if the RF hardware can receive nearby 2.4 GHz signals
+  int n = WiFi.scanNetworks();
+  Serial.printf("Nearby 2.4 GHz networks found: %d\n", n);
+  for (int i = 0; i < n && i < 5; ++i) {
+    Serial.printf("  %s (%d dBm)\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+  }
+
+  // 2. Start AP explicitly on channel 6 with reduced TX power
+  accessPointReady = WiFi.softAP(kAccessPointName, kTestPassphrase, 6, 0, 4);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+
   if (!accessPointReady) {
     Serial.println("Could not start the Castform Wi-Fi network.");
     return;
