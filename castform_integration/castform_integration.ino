@@ -1,0 +1,475 @@
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <esp_system.h>
+
+#include "audio.h"
+#include "control_page.h"
+#include "castform_network.h"
+#include "peripherals.h"
+
+ServoMotion servo;
+Button button;
+WebServer server(80);
+Preferences calibrationStore;
+bool calibrationReady = false;
+bool oledReady = false;
+bool voiceReady = false;
+bool audioBusReady = false;
+bool automatic = false;
+Form activeForm = Form::Idle;
+Form lastPreset = Form::Rainy;
+uint16_t sunnyPulse = config::defaultSunny;
+uint16_t rainyPulse = config::defaultRainy;
+uint32_t voiceMuteUntil = 0;
+bool loadRunning = false;
+uint16_t transitionsLeft = 0;
+uint32_t nextTransition = 0;
+
+bool reached(uint32_t now, uint32_t time) {
+  return static_cast<int32_t>(now - time) >= 0;
+}
+
+void readCalibration() {
+  calibrationReady = calibrationStore.begin("cf-servo");
+  const uint32_t packed = calibrationReady ? calibrationStore.getUInt("ends", 0) : 0;
+  const uint16_t sunny = packed >> 16;
+  const uint16_t rainy = packed & 0xFFFF;
+  if (validPulse(sunny) && validPulse(rainy) && sunny != rainy) {
+    sunnyPulse = sunny;
+    rainyPulse = rainy;
+  }
+}
+
+bool saveCalibration(uint16_t sunny, uint16_t rainy) {
+  const uint32_t packed = (static_cast<uint32_t>(sunny) << 16) | rainy;
+  if (!calibrationReady || calibrationStore.putUInt("ends", packed) != sizeof(packed)) {
+    return false;
+  }
+  sunnyPulse = sunny;
+  rainyPulse = rainy;
+  return true;
+}
+
+bool parsePulse(const String& text, uint16_t& pulse) {
+  if (text.length() < 3 || text.length() > 4) {
+    return false;
+  }
+  uint16_t value = 0;
+  for (size_t index = 0; index < text.length(); ++index) {
+    const char digit = text[index];
+    if (digit < '0' || digit > '9') {
+      return false;
+    }
+    value = value * 10 + (digit - '0');
+  }
+  if (!validPulse(value)) {
+    return false;
+  }
+  pulse = value;
+  return true;
+}
+
+Form oppositePreset() {
+  return lastPreset == Form::Sunny ? Form::Rainy : Form::Sunny;
+}
+
+bool setForm(Form form, bool gradual, uint32_t now) {
+  if (config::servo) {
+    const uint16_t pulse = form == Form::Sunny ? sunnyPulse : rainyPulse;
+    if (!servo.command(pulse, gradual, now)) {
+      return false;
+    }
+    voiceMuteUntil = now + 350;
+    setVoiceMotionMute(true);
+  }
+
+  const bool changed = activeForm != form;
+  activeForm = lastPreset = form;
+  if (config::lighting) {
+    showLighting(form);
+  }
+  if (config::audio && (changed || !config::full)) {
+    playChime(form);
+  }
+  Serial.printf("Form: %s\n", formName(form));
+  return true;
+}
+
+void clearLoad() {
+  loadRunning = false;
+  transitionsLeft = 0;
+}
+
+const char* currentMode() {
+  if (loadRunning) {
+    return "Load test";
+  }
+  if (automatic) {
+    return "Auto weather";
+  }
+  return activeForm == Form::Idle ? "Ready" : "Manual";
+}
+
+const char* dispatch(const String& command, const String& first, const String& second,
+                     bool gradual) {
+  const uint32_t now = millis();
+  if (command == "sunny" || command == "rainy" || command == "toggle") {
+    if (!config::servo && !config::oled && !config::audio && !config::lighting) {
+      return "Form commands are available in servo, OLED, audio, lighting, and full.";
+    }
+    Form next = oppositePreset();
+    if (command == "sunny") {
+      next = Form::Sunny;
+    } else if (command == "rainy") {
+      next = Form::Rainy;
+    }
+
+    if (!setForm(next, gradual, now)) {
+      return "Servo PWM unavailable. Check Serial Monitor.";
+    }
+    automatic = false;
+    clearLoad();
+    return nullptr;
+  }
+
+  if (config::servo && (command == "center" || command == "pulse")) {
+    uint16_t pulse = config::pulseCenter;
+    if (command == "pulse" && !parsePulse(first, pulse)) {
+      return "Use a pulse from 500 to 2500 us in 10 us steps.";
+    }
+    if (!servo.command(pulse, gradual, now)) {
+      return "Servo PWM unavailable. Check Serial Monitor.";
+    }
+    activeForm = Form::Manual;
+    automatic = false;
+    clearLoad();
+    voiceMuteUntil = now + 350;
+    setVoiceMotionMute(true);
+    return nullptr;
+  }
+
+  if (config::servo && command == "save") {
+    uint16_t sunny;
+    uint16_t rainy;
+    if (!parsePulse(first, sunny) || !parsePulse(second, rainy) || sunny == rainy) {
+      return "Enter two distinct pulses from 500 to 2500 us in 10 us steps.";
+    }
+    if (!saveCalibration(sunny, rainy)) {
+      return "Could not save the calibration.";
+    }
+    // A saved endpoint takes effect on the next form command.
+    automatic = false;
+    clearLoad();
+    servo.hold();
+    return nullptr;
+  }
+
+  if (config::weather) {
+    if (command == "refresh") {
+      requestWeatherRefresh();
+      return nullptr;
+    }
+    if (command == "offline" || command == "online") {
+      forceWeatherOffline(command == "offline");
+      return nullptr;
+    }
+  }
+
+  if (config::full && command == "auto") {
+    if (!setForm(weatherForm(), true, now)) {
+      return "Servo PWM unavailable. Check Serial Monitor.";
+    }
+    clearLoad();
+    automatic = true;
+    return nullptr;
+  }
+  if (config::full && command == "load") {
+    if (!servo.ready()) {
+      return "Servo PWM unavailable. Check Serial Monitor.";
+    }
+    automatic = false;
+    loadRunning = true;
+    transitionsLeft = config::loadTransitions;
+    nextTransition = now;
+    requestWeatherRefresh();
+    return nullptr;
+  }
+  if (config::servo && command == "stop") {
+    automatic = false;
+    clearLoad();
+    servo.hold();
+    return nullptr;
+  }
+  if (config::lighting && !config::full && command == "off") {
+    showLighting(Form::Idle);
+    activeForm = Form::Idle;
+    return nullptr;
+  }
+
+  return "Command unavailable in this profile.";
+}
+
+void makeStatus(JsonDocument& status) {
+  status["profile"] = config::profile;
+  status["form"] = formName(activeForm);
+  status["mode"] = currentMode();
+  status["network"] = networkName();
+  status["address"] = networkAddress();
+  status["pulse"] = servo.pulse();
+  status["target"] = servo.target();
+  status["sunnyPulse"] = sunnyPulse;
+  status["rainyPulse"] = rainyPulse;
+  status["servo"] = servo.ready();
+  status["oled"] = oledReady;
+  status["i2s"] = audioBusReady;
+  status["voice"] = voiceReady;
+  status["weatherSource"] = weatherSource();
+  status["weatherCode"] = weatherCode();
+  status["weatherTime"] = weatherTime();
+  status["weatherForm"] = formName(weatherForm());
+  status["transitionsLeft"] = transitionsLeft;
+  status["loadRunning"] = loadRunning;
+  status["uptime"] = millis() / 1000;
+}
+
+void sendStatus() {
+  JsonDocument status;
+  makeStatus(status);
+  String body;
+  serializeJson(status, body);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", body);
+}
+
+void startWeb() {
+  server.on("/", HTTP_GET, [] {
+    server.send_P(200, "text/html; charset=utf-8", kControlPage);
+  });
+  server.on("/api/status", HTTP_GET, sendStatus);
+  const char* headers[] = {"X-Castform"};
+  server.collectHeaders(headers, 1);
+  server.on("/api/command", HTTP_POST, [] {
+    if (server.header("X-Castform") != "control") {
+      server.send(400, "text/plain", "Open the Castform control page to send a command.");
+      return;
+    }
+    const char* error = dispatch(server.arg("cmd"), server.arg("first"), server.arg("second"),
+                                 server.arg("gradual") != "0");
+    if (error != nullptr) {
+      server.send(400, "text/plain", error);
+      return;
+    }
+    sendStatus();
+  });
+  server.begin();
+}
+
+void printStatus() {
+  JsonDocument status;
+  makeStatus(status);
+  serializeJson(status, Serial);
+  Serial.println();
+}
+
+void printHelp() {
+  Serial.printf("Castform profile: %s\n", config::profile);
+  Serial.println("Serial commands: help, status");
+  if (config::servo) {
+    Serial.println("Servo: sunny, rainy, center, pulse 1500, save 1100 1900, stop");
+  } else if (config::oled || config::audio || config::lighting) {
+    Serial.println("Bench actions: sunny, rainy");
+  }
+  if (config::lighting && !config::full) {
+    Serial.println("Lighting: off");
+  }
+  if (config::weather) {
+    Serial.println("Weather: refresh, offline, online");
+  }
+  if (config::full) {
+    Serial.println("Full system: auto, toggle, load, stop");
+  }
+  if (config::button) {
+    Serial.println("J6: tap for toggle, hold for auto, hold at boot for AP.");
+  }
+}
+
+void handleSerialLine(String line) {
+  line.trim();
+  if (line.isEmpty()) {
+    return;
+  }
+  if (line == "status") {
+    printStatus();
+    return;
+  }
+  if (line == "help") {
+    printHelp();
+    return;
+  }
+
+  const int space = line.indexOf(' ');
+  String verb = space < 0 ? line : line.substring(0, space);
+  String first = space < 0 ? "" : line.substring(space + 1);
+  String second;
+  first.trim();
+  const int separator = first.indexOf(' ');
+  if (separator >= 0) {
+    second = first.substring(separator + 1);
+    second.trim();
+    first = first.substring(0, separator);
+  }
+  const char* error = dispatch(verb, first, second, true);
+  if (error != nullptr) {
+    Serial.println(error);
+  } else {
+    printStatus();
+  }
+}
+
+void checkSerial() {
+  static String line;
+  static bool overflow = false;
+  for (int count = 0; count < 64 && Serial.available(); ++count) {
+    const char key = Serial.read();
+    if (key == '\r' || key == '\n') {
+      if (!overflow) {
+        handleSerialLine(line);
+      }
+      line = "";
+      overflow = false;
+    } else if (line.length() < 64) {
+      line += key;
+    } else {
+      overflow = true;
+    }
+  }
+}
+
+void checkButton(uint32_t now) {
+  const ButtonEvent event = button.update(now);
+  if (event == ButtonEvent::None) {
+    return;
+  }
+  const bool held = event == ButtonEvent::LongPress;
+  Serial.println(held ? "J6 long press: auto." : "J6 short press: toggle.");
+  if (config::full) {
+    const char* error = dispatch(held ? "auto" : "toggle", "", "", true);
+    if (error != nullptr) {
+      Serial.println(error);
+    }
+  }
+}
+
+void checkVoice(uint32_t now) {
+  if (!voiceReady) {
+    return;
+  }
+  if (!config::full) {
+    static uint32_t lastReport = 0;
+    if (now - lastReport >= 2000) {
+      lastReport = now;
+      Serial.printf("Mic peak: %u\n", takeMicPeak());
+    }
+  }
+
+  const VoiceCommand command = takeVoiceCommand();
+  if (command == VoiceCommand::None) {
+    return;
+  }
+  const char* action = "toggle";
+  if (command == VoiceCommand::Sunny) {
+    action = "sunny";
+  } else if (command == VoiceCommand::Rainy) {
+    action = "rainy";
+  }
+  Serial.printf("Voice command: %s\n", action);
+  if (config::full) {
+    const char* error = dispatch(action, "", "", true);
+    if (error != nullptr) {
+      Serial.println(error);
+    }
+  }
+}
+
+void updateFullTest(uint32_t now) {
+  if (loadRunning && reached(now, nextTransition)) {
+    if (transitionsLeft == 0) {
+      Serial.println("Full-load test complete.");
+      clearLoad();
+    } else if (setForm(oppositePreset(), true, now)) {
+      Serial.printf("Load transition %u/%u\n", config::loadTransitions - transitionsLeft + 1,
+                    config::loadTransitions);
+      --transitionsLeft;
+      nextTransition = now + config::loadIntervalMs;
+    } else {
+      Serial.println("Full-load test stopped because servo PWM failed.");
+      clearLoad();
+    }
+  }
+  if (automatic && activeForm != weatherForm() && !setForm(weatherForm(), true, now)) {
+    automatic = false;
+    Serial.println("Auto weather stopped because servo PWM failed.");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.printf("Castform boot. Reset reason %d.\n", static_cast<int>(esp_reset_reason()));
+  const bool forceAp = config::button && button.begin(millis());
+  if (forceAp) {
+    Serial.println("J6 held at boot.");
+  }
+  if (config::servo) {
+    readCalibration();
+    if (!servo.begin()) {
+      Serial.println("Servo PWM initialization failed.");
+    }
+  }
+  if (config::oled) {
+    oledReady = beginOled();
+    if (!oledReady) {
+      Serial.println("SSD1306 did not initialize at 0x3C.");
+    }
+  }
+  if (config::lighting) {
+    beginLighting();
+  }
+  if (config::audio || config::voice) {
+    audioBusReady = beginAudioBus();
+  }
+  if (config::voice && audioBusReady) {
+    voiceReady = beginVoice();
+  }
+  if (config::web) {
+    beginNetworking(forceAp);
+    startWeb();
+  }
+  printHelp();
+}
+
+void loop() {
+  const uint32_t now = millis();
+  if (config::servo) {
+    servo.update(now);
+    setVoiceMotionMute(servo.moving() || !reached(now, voiceMuteUntil));
+  }
+  if (config::button) {
+    checkButton(now);
+  }
+  if (config::voice) {
+    checkVoice(now);
+  }
+  checkSerial();
+  if (config::web) {
+    updateNetworking(now);
+    server.handleClient();
+  }
+  if (config::full) {
+    updateFullTest(now);
+  }
+  if (oledReady) {
+    showOled(activeForm, currentMode(), config::weather ? weatherSource() : "", servo.target());
+  }
+  delay(2);
+}

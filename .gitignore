@@ -1,2 +1,4 @@
 /.agent-docs/
 /castform_v0/build/
+/castform_integration/build/
+/castform_integration/local_config.h

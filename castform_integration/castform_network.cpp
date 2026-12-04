@@ -1,0 +1,280 @@
+#include "castform_network.h"
+
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <time.h>
+
+#include "weather_ca.h"
+
+namespace {
+constexpr uint32_t kStationTimeoutMs = 15000;
+constexpr uint32_t kRetryMinMs = 30000;
+constexpr uint32_t kRetryMaxMs = 300000;
+constexpr uint32_t kPollMs = 15 * 60 * 1000;
+constexpr time_t kEarliestTime = 1704067200;  // 2024-01-01 UTC
+
+enum class Network { Off, Joining, LocalAp, Station };
+Network network = Network::Off;
+bool stationJoined = false;
+uint32_t firstJoinDeadline = 0;
+uint32_t nextReconnect = 0;
+uint32_t reconnectMs = kRetryMinMs;
+char apName[24] = "";
+
+struct Reading {
+  uint32_t time;
+  int code;
+};
+constexpr double kLatitude = CF_LATITUDE;
+constexpr double kLongitude = CF_LONGITUDE;
+static_assert(kLatitude >= -90 && kLatitude <= 90 && kLongitude >= -180 && kLongitude <= 180,
+              "Invalid weather coordinates");
+constexpr int32_t kLatitudeE6 = static_cast<int32_t>(kLatitude * 1000000);
+constexpr int32_t kLongitudeE6 = static_cast<int32_t>(kLongitude * 1000000);
+struct CachedReading {
+  int32_t latitude;
+  int32_t longitude;
+  Reading reading;
+};
+struct WeatherResult {
+  uint32_t generation;
+  Reading reading;
+};
+Preferences weatherStore;
+bool cacheReady = false;
+Reading lastReading{0, -1};
+QueueHandle_t weatherResults = nullptr;
+bool requestInFlight = false;
+bool fresh = false;
+bool forcedOffline = false;
+uint32_t generation = 0;
+uint32_t nextFetch = 0;
+uint32_t fetchRetryMs = kRetryMinMs;
+
+bool due(uint32_t now, uint32_t deadline) {
+  return static_cast<int32_t>(now - deadline) >= 0;
+}
+
+Form classify(int code) {
+  switch (code) {
+    case 0: case 1: case 2: case 3: case 45: case 48:
+      return Form::Sunny;
+    case 51: case 53: case 55: case 56: case 57: case 61: case 63: case 65:
+    case 66: case 67: case 71: case 73: case 75: case 77: case 80: case 81:
+    case 82: case 85: case 86: case 95: case 96: case 99:
+      return Form::Rainy;
+    default:
+      return Form::Idle;
+  }
+}
+
+bool validReading(const Reading& reading) {
+  return reading.time >= kEarliestTime && classify(reading.code) != Form::Idle;
+}
+
+void startAp() {
+  snprintf(apName, sizeof(apName), "Castform-%04X",
+           static_cast<unsigned>((ESP.getEfuseMac() >> 32) & 0xFFFF));
+  WiFi.mode(WIFI_AP);
+  if (WiFi.softAP(apName, CF_AP_PASSWORD, CF_AP_CHANNEL, false, 2)) {
+    esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+    network = Network::LocalAp;
+    Serial.printf("Join %s, then open http://%s\n", apName, WiFi.softAPIP().toString().c_str());
+  } else {
+    network = Network::Off;
+    Serial.println("Local AP initialization failed.");
+  }
+}
+
+void updateStation(uint32_t now) {
+  if (network != Network::Joining && network != Network::Station) {
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    if (network != Network::Station) {
+      network = Network::Station;
+      configTime(0, 0, "pool.ntp.org", "time.google.com");
+      requestWeatherRefresh();
+      Serial.printf("STA connected. Open http://%s\n", WiFi.localIP().toString().c_str());
+    }
+    stationJoined = true;
+    nextReconnect = now + kRetryMinMs;
+    reconnectMs = kRetryMinMs;
+    return;
+  }
+
+  if (network == Network::Station) {
+    ++generation;
+  }
+  network = Network::Joining;
+  fresh = false;
+  if (!stationJoined && due(now, firstJoinDeadline)) {
+    Serial.println("STA join timed out. Starting local AP.");
+    startAp();
+  } else if (stationJoined && due(now, nextReconnect)) {
+    WiFi.reconnect();
+    nextReconnect = now + reconnectMs;
+    reconnectMs = min(kRetryMaxMs, reconnectMs * 2);
+  }
+}
+
+Reading fetchReading() {
+
+  char url[180];
+  snprintf(url, sizeof(url), "https://api.open-meteo.com/v1/forecast"
+           "?latitude=%.6f&longitude=%.6f&current=weather_code&timeformat=unixtime",
+           kLatitude, kLongitude);
+  NetworkClientSecure client;
+  client.setCACert(kWeatherRoots);
+  client.setHandshakeTimeout(5);
+  HTTPClient http;
+  http.setConnectTimeout(3500);
+  http.setTimeout(3500);
+  http.useHTTP10(true);
+
+  Reading reading{0, -1};
+  if (http.begin(client, url)) {
+    const int status = http.GET();
+    if (status == HTTP_CODE_OK) {
+      JsonDocument payload;
+      if (!deserializeJson(payload, http.getStream())) {
+        reading.time = payload["current"]["time"] | 0U;
+        reading.code = payload["current"]["weather_code"] | -1;
+      }
+    }
+    if (!validReading(reading)) {
+      Serial.printf("Weather request failed or data was invalid (HTTP %d).\n", status);
+    }
+    http.end();
+  }
+  return reading;
+}
+
+void weatherTask(void* argument) {
+  const auto requestGeneration = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(argument));
+  const WeatherResult result{requestGeneration, fetchReading()};
+  xQueueOverwrite(weatherResults, &result);
+  vTaskDelete(nullptr);
+}
+
+bool canFetchWeather() {
+  return !forcedOffline && network == Network::Station && time(nullptr) >= kEarliestTime;
+}
+
+void updateWeather(uint32_t now) {
+  WeatherResult result;
+  if (xQueueReceive(weatherResults, &result, 0) == pdTRUE) {
+    requestInFlight = false;
+    if (result.generation == generation && canFetchWeather()) {
+      fresh = validReading(result.reading);
+      if (fresh) {
+        lastReading = result.reading;
+        const CachedReading cache{kLatitudeE6, kLongitudeE6, lastReading};
+        if (cacheReady && weatherStore.putBytes("reading", &cache, sizeof(cache)) != sizeof(cache)) {
+          Serial.println("Weather cache could not be written.");
+        }
+        Serial.printf("Weather live: code %d, time %lu, form %s\n", lastReading.code,
+                      static_cast<unsigned long>(lastReading.time), formName(weatherForm()));
+        nextFetch = now + kPollMs;
+        fetchRetryMs = kRetryMinMs;
+      } else {
+        nextFetch = now + fetchRetryMs;
+        fetchRetryMs = min(kRetryMaxMs, fetchRetryMs * 2);
+      }
+    }
+  }
+  if (!requestInFlight && canFetchWeather() && due(now, nextFetch)) {
+    requestInFlight = xTaskCreate(weatherTask, "castform-weather", 12288,
+                                  reinterpret_cast<void*>(static_cast<uintptr_t>(generation)),
+                                  1, nullptr) == pdPASS;
+    nextFetch = now + kRetryMinMs;
+  }
+}
+}  // namespace
+
+void beginNetworking(bool forceAp) {
+  if (config::weather) {
+    cacheReady = weatherStore.begin("cf-weather");
+    CachedReading cache{};
+    if (cacheReady && weatherStore.getBytesLength("reading") == sizeof(cache) &&
+        weatherStore.getBytes("reading", &cache, sizeof(cache)) == sizeof(cache) &&
+        cache.latitude == kLatitudeE6 && cache.longitude == kLongitudeE6) {
+      lastReading = cache.reading;
+    }
+    weatherResults = xQueueCreate(1, sizeof(WeatherResult));
+  }
+
+  WiFi.persistent(false);
+  if (config::weather && !forceAp && CF_WIFI_SSID[0] != '\0') {
+    WiFi.mode(WIFI_STA);
+    esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+    WiFi.setAutoReconnect(false);
+    WiFi.begin(CF_WIFI_SSID, CF_WIFI_PASSWORD);
+    network = Network::Joining;
+    firstJoinDeadline = millis() + kStationTimeoutMs;
+    Serial.println("Joining configured Wi-Fi.");
+  } else {
+    startAp();
+  }
+}
+
+void updateNetworking(uint32_t now) {
+  updateStation(now);
+  if (weatherResults != nullptr) {
+    updateWeather(now);
+  }
+}
+
+const char* networkName() {
+  switch (network) {
+    case Network::Station: return "Wi-Fi station";
+    case Network::LocalAp: return apName;
+    case Network::Joining: return "Wi-Fi joining";
+    default: return "Offline";
+  }
+}
+
+String networkAddress() {
+  if (network == Network::Station) {
+    return WiFi.localIP().toString();
+  }
+  if (network == Network::LocalAp) {
+    return WiFi.softAPIP().toString();
+  }
+  return "";
+}
+
+const char* weatherSource() {
+  if (fresh) {
+    return "Live";
+  }
+  return validReading(lastReading) ? "Cached" : "Default";
+}
+
+Form weatherForm() {
+  return validReading(lastReading) ? classify(lastReading.code) : Form::Sunny;
+}
+
+int weatherCode() {
+  return validReading(lastReading) ? lastReading.code : -1;
+}
+
+uint32_t weatherTime() {
+  return validReading(lastReading) ? lastReading.time : 0;
+}
+
+void forceWeatherOffline(bool offline) {
+  forcedOffline = offline;
+  fresh = false;
+  requestWeatherRefresh();
+}
+
+void requestWeatherRefresh() {
+  ++generation;
+  nextFetch = millis();
+  fetchRetryMs = kRetryMinMs;
+}
