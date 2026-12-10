@@ -4,6 +4,7 @@
 #include <esp_system.h>
 
 #include "audio.h"
+#include "sneeze.h"
 #include "control_page.h"
 #include "castform_network.h"
 #include "peripherals.h"
@@ -15,13 +16,14 @@ Preferences calibrationStore;
 bool calibrationReady = false;
 bool oledReady = false;
 bool voiceReady = false;
-bool audioBusReady = false;
 bool automatic = false;
 Form activeForm = Form::Idle;
 Form lastPreset = Form::Rainy;
 uint16_t sunnyPulse = config::defaultSunny;
 uint16_t rainyPulse = config::defaultRainy;
-uint32_t voiceMuteUntil = 0;
+uint32_t muteUntil = 0;
+uint32_t loopGapMaxMs = 0;
+String commandReply;
 bool loadRunning = false;
 uint16_t transitionsLeft = 0;
 uint32_t nextTransition = 0;
@@ -80,8 +82,8 @@ bool setForm(Form form, bool gradual, uint32_t now) {
     if (!servo.command(pulse, gradual, now)) {
       return false;
     }
-    voiceMuteUntil = now + 350;
-    setVoiceMotionMute(true);
+    muteUntil = now + 350;
+    setMotionMute(true);
   }
 
   const bool changed = activeForm != form;
@@ -114,6 +116,13 @@ const char* currentMode() {
 const char* dispatch(const String& command, const String& first, const String& second,
                      bool gradual) {
   const uint32_t now = millis();
+  commandReply = "";
+#if CF_WITH_SNEEZE
+  if (command == "sneeze" || command == "sneeze-on" || command == "sneeze-off" ||
+      command == "bless" || command == "capture" || command == "capture-stream") {
+    return sneezeCommand(command, first, second, commandReply);
+  }
+#endif
   if (command == "sunny" || command == "rainy" || command == "toggle") {
     if (!config::servo && !config::oled && !config::audio && !config::lighting) {
       return "Form commands are available in servo, OLED, audio, lighting, and full.";
@@ -144,8 +153,8 @@ const char* dispatch(const String& command, const String& first, const String& s
     activeForm = Form::Manual;
     automatic = false;
     clearLoad();
-    voiceMuteUntil = now + 350;
-    setVoiceMotionMute(true);
+    muteUntil = now + 350;
+    setMotionMute(true);
     return nullptr;
   }
 
@@ -222,8 +231,13 @@ void makeStatus(JsonDocument& status) {
   status["rainyPulse"] = rainyPulse;
   status["servo"] = servo.ready();
   status["oled"] = oledReady;
-  status["i2s"] = audioBusReady;
-  status["voice"] = voiceReady;
+  status["i2s"] = audioBusReady();
+  if (!config::full) status["voice"] = voiceReady;
+  status["loopGapMaxMs"] = loopGapMaxMs;
+#if CF_WITH_SNEEZE
+  status["speakerReady"] = speakerReady();
+  addSneezeStatus(status["sneeze"].to<JsonObject>());
+#endif
   status["weatherSource"] = weatherSource();
   status["weatherCode"] = weatherCode();
   status["weatherTime"] = weatherTime();
@@ -275,6 +289,12 @@ void printStatus() {
 void printHelp() {
   Serial.printf("Castform profile: %s\n", config::profile);
   Serial.println("Serial commands: help, status");
+  if (config::sneeze) {
+    Serial.println("Sneeze helper: sneeze, sneeze on, sneeze off, bless, sneeze selftest");
+    Serial.println("Watch: sneeze watch on, sneeze watch off");
+    Serial.println("Settings: sneeze threshold, sneeze threshold 0.85, sneeze volume 6, sneeze defaults");
+    if (!config::full) Serial.println("Microphone recording: capture");
+  }
   if (config::servo) {
     Serial.println("Servo: sunny, rainy, center, pulse 1500, save 1100 1900, stop");
   } else if (config::oled || config::audio || config::lighting) {
@@ -322,7 +342,9 @@ void handleSerialLine(String line) {
   const char* error = dispatch(verb, first, second, true);
   if (error != nullptr) {
     Serial.println(error);
-  } else {
+  } else if (!commandReply.isEmpty()) {
+    Serial.println(commandReply);
+  } else if (verb != "capture-stream") {
     printStatus();
   }
 }
@@ -338,6 +360,9 @@ void checkSerial() {
       }
       line = "";
       overflow = false;
+#if CF_WITH_SNEEZE
+      if (sneezeCapturing()) return;
+#endif
     } else if (line.length() < 64) {
       line += key;
     } else {
@@ -435,10 +460,13 @@ void setup() {
   if (config::lighting) {
     beginLighting();
   }
-  if (config::audio || config::voice) {
-    audioBusReady = beginAudioBus();
+  if (config::audio || config::micInput) {
+    beginAudioBus();
   }
-  if (config::voice && audioBusReady) {
+#if CF_WITH_SNEEZE
+  beginSneeze();
+#endif
+  if (config::voice && audioBusReady()) {
     voiceReady = beginVoice();
   }
   if (config::web) {
@@ -450,9 +478,26 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
+  static uint32_t previous = 0;
+  static bool firstPass = true;
+  if (!firstPass) loopGapMaxMs = max(loopGapMaxMs, now-previous);
+  firstPass = false;
+  previous = now;
+#if CF_WITH_SNEEZE
+  if (sneezeCapturing()) {
+    delay(2);
+    return;
+  }
+  pollSneeze(now);
+#endif
+  pollSpeaker();
   if (config::servo) {
+    if (servo.moving()) muteUntil = now + 350;
     servo.update(now);
-    setVoiceMotionMute(servo.moving() || !reached(now, voiceMuteUntil));
+    // Clear an expired deadline: the signed comparison in reached() would otherwise wrap and mute
+    // the microphone again after about 24.9 days without motion.
+    if (muteUntil != 0 && reached(now, muteUntil)) muteUntil = 0;
+    setMotionMute(servo.moving() || muteUntil != 0);
   }
   if (config::button) {
     checkButton(now);

@@ -13,7 +13,10 @@ constexpr int kStepUs = 20;
 constexpr uint32_t kDebounceMs = 30;
 constexpr uint32_t kLongPressMs = 800;
 constexpr uint8_t kOledAddress = 0x3C;
-constexpr uint32_t kOledHz = 100000;
+// I2C fast mode: a full 1 KB redraw takes about 25 ms instead of about 95 ms at 100 kHz, so a flip's
+// screen update no longer holds up loop(). Rev B has 4.99 kOhm pull-ups (R1, R2). If the screen ever
+// shows garbage or stays blank, go back to 100000.
+constexpr uint32_t kOledHz = 400000;
 constexpr int kPixelBrightness = 48;
 
 Adafruit_SSD1306 oled(128, 64, &Wire, -1, kOledHz, kOledHz);

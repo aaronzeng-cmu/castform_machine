@@ -4,6 +4,10 @@
 #include <atomic>
 #include <cmath>
 
+#if CF_WITH_SNEEZE
+#include "bless_you_clip.h"
+#endif
+
 #if CF_WITH_VOICE
 #include <ESP_SR.h>
 #include <esp_partition.h>
@@ -12,8 +16,14 @@
 namespace {
 constexpr uint32_t kSampleRate = 16000;
 I2SClass audioBus;
-QueueHandle_t chimeQueue = nullptr;
+bool busStarted = false;
+enum class Sound : uint8_t { SunnyChime, RainyChime, BlessYou };
+QueueHandle_t soundQueue = nullptr;
+SemaphoreHandle_t speakerLock = nullptr;
 std::atomic<bool> audioPlaying{false};
+std::atomic<bool> speakerError{false};
+std::atomic<uint32_t> tailUntil{0};
+std::atomic<uint8_t> blessVolume{6};
 std::atomic<bool> motionMute{false};
 std::atomic<VoiceCommand> voiceCommand{VoiceCommand::None};
 std::atomic<unsigned> micPeak{0};
@@ -50,15 +60,41 @@ bool writeTone(float frequency, unsigned durationMs) {
   return true;
 }
 
-void chimeTask(void*) {
-  Form form;
-  while (xQueueReceive(chimeQueue, &form, portMAX_DELAY) == pdTRUE) {
-    audioPlaying.store(true);
-    const bool sunny = form == Form::Sunny;
-    if (!writeTone(sunny ? 660 : 440, 170) || !writeTone(0, 30) ||
-        !writeTone(sunny ? 880 : 330, 210) || !writeTone(0, 100)) {
-      Serial.println("I2S speaker write failed.");
+bool writeSound(Sound sound) {
+#if CF_WITH_SNEEZE
+  if (sound == Sound::BlessYou) {
+    const float gain = powf(10.f, (int(blessVolume.load())-6)*3.f/20.f);
+    int32_t stereo[128];
+    for (size_t first = 0; first < kBlessYouLength; first += 64) {
+      const size_t frames = min(size_t(64), kBlessYouLength-first);
+      for (size_t i = 0; i < frames; ++i) {
+        const int32_t sample = constrain(lroundf(kBlessYouClip[first+i]*gain), -32768L, 32767L);
+        stereo[2*i] = stereo[2*i+1] = sample*65536;
+      }
+      size_t written = 0;
+      const size_t bytes = frames*2*sizeof(int32_t);
+      if (i2s_channel_write(audioBus.txChan(), stereo, bytes, &written, 120) != ESP_OK ||
+          written != bytes) return false;
     }
+    return true;
+  }
+#endif
+  const bool sunny = sound == Sound::SunnyChime;
+  return writeTone(sunny ? 660 : 440, 170) && writeTone(0, 30) &&
+         writeTone(sunny ? 880 : 330, 210) && writeTone(0, 100);
+}
+
+void speakerTask(void*) {
+  Sound sound;
+  while (xQueuePeek(soundQueue, &sound, portMAX_DELAY) == pdTRUE) {
+    // Dequeue and mark playing together, so a manual play cannot slip between them.
+    xSemaphoreTake(speakerLock, portMAX_DELAY);
+    xQueueReceive(soundQueue, &sound, 0);
+    audioPlaying.store(true);
+    xSemaphoreGive(speakerLock);
+    if (!writeSound(sound)) speakerError.store(true);
+    const uint32_t end = millis()+300;
+    tailUntil.store(end ? end : 1);
     audioPlaying.store(false);
   }
 }
@@ -130,27 +166,31 @@ void onVoiceEvent(void*, sr_event_t event, int command, int) {
 
 bool beginAudioBus() {
   audioBus.setPins(config::audioBclk, config::audioLrclk,
-                   config::audio ? config::audioOut : -1,
-                   config::voice ? config::audioIn : -1);
+                   config::audio || config::sneeze ? config::audioOut : -1,
+                   config::micInput ? config::audioIn : -1);
   if (!audioBus.begin(I2S_MODE_STD, kSampleRate, I2S_DATA_BIT_WIDTH_32BIT,
                       I2S_SLOT_MODE_STEREO)) {
     Serial.println("I2S initialization failed.");
     return false;
   }
 
-  if (config::audio) {
-    chimeQueue = xQueueCreate(1, sizeof(Form));
-    if (chimeQueue == nullptr || xTaskCreate(chimeTask, "castform-chime", 4096, nullptr, 2,
-                                               nullptr) != pdPASS) {
-      if (chimeQueue != nullptr) {
-        vQueueDelete(chimeQueue);
-        chimeQueue = nullptr;
-      }
+  if (config::audio || config::sneeze) {
+    soundQueue = xQueueCreate(1, sizeof(Sound));
+    speakerLock = xSemaphoreCreateMutex();
+    if (!soundQueue || !speakerLock ||
+        xTaskCreate(speakerTask, "castform-speaker", 4096, nullptr, 3, nullptr) != pdPASS) {
+      if (soundQueue) vQueueDelete(soundQueue);
+      if (speakerLock) vSemaphoreDelete(speakerLock);
+      soundQueue = nullptr;
+      speakerLock = nullptr;
       Serial.println("Speaker task unavailable.");
     }
   }
+  busStarted = true;
   return true;
 }
+
+bool audioBusReady() { return busStarted; }
 
 bool beginVoice() {
 #if CF_WITH_VOICE
@@ -178,12 +218,54 @@ bool beginVoice() {
 }
 
 void playChime(Form form) {
-  if (chimeQueue != nullptr && (form == Form::Sunny || form == Form::Rainy)) {
-    xQueueOverwrite(chimeQueue, &form);
+  if (soundQueue && (form == Form::Sunny || form == Form::Rainy)) {
+    const Sound sound = form == Form::Sunny ? Sound::SunnyChime : Sound::RainyChime;
+    xSemaphoreTake(speakerLock, portMAX_DELAY);
+    xQueueOverwrite(soundQueue, &sound);
+    xSemaphoreGive(speakerLock);
   }
 }
 
-void setVoiceMotionMute(bool moving) {
+bool speakerReady() { return soundQueue != nullptr; }
+
+void pollSpeaker() {
+  if (speakerError.exchange(false)) Serial.println("I2S speaker write failed.");
+}
+
+#if CF_WITH_SNEEZE
+bool playBlessYou() {
+  if (!speakerReady()) return false;
+  const Sound sound = Sound::BlessYou;
+  xSemaphoreTake(speakerLock, portMAX_DELAY);
+  const bool queued = !audioPlaying.load() && xQueueSend(soundQueue, &sound, 0) == pdTRUE;
+  xSemaphoreGive(speakerLock);
+  return queued;
+}
+
+void setBlessVolume(uint8_t volume) { blessVolume.store(volume); }
+const char* blessClipSource() { return kBlessYouSource; }
+
+bool micMuted() {
+  if (audioPlaying.load() || motionMute.load()) return true;
+  uint32_t until = tailUntil.load();
+  if (!until) return false;
+  if (int32_t(millis()-until) < 0) return true;
+  tailUntil.compare_exchange_strong(until, 0);
+  return false;
+}
+
+bool readMicBlock(int16_t* mono, size_t frames) {
+  static int32_t stereo[320*2];  // Sole reader. Keep the raw slots off its 4 KB stack.
+  if (frames != 320) return false;
+  size_t received = 0;
+  if (i2s_channel_read(audioBus.rxChan(), stereo, sizeof(stereo), &received, portMAX_DELAY) !=
+      ESP_OK || received != sizeof(stereo)) return false;
+  for (size_t i = 0; i < frames; ++i) mono[i] = int16_t(stereo[2*i] >> 16);
+  return true;
+}
+#endif
+
+void setMotionMute(bool moving) {
   motionMute.store(moving);
 }
 

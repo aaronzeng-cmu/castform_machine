@@ -96,19 +96,73 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
       <button data-command="stop">Stop test</button>
     </div>
   </section>
+
+  <section id="sneeze" hidden>
+    <h2>Sneeze helper</h2>
+    <p class="readout" id="sneeze-state"></p>
+    <p class="details" id="sneeze-replies"></p>
+    <p class="details" id="sneeze-note" hidden></p>
+    <div class="actions">
+      <button data-sneeze="sneeze-off" id="sneeze-toggle">Pause until restart</button>
+      <button data-sneeze="bless" id="bless">Play "Bless you!"</button>
+    </div>
+  </section>
 </main>
 <script>
   const byId = (id) => document.getElementById(id);
   const message = byId("message");
   const pulse = byId("pulse");
   let pending = false;
-  let queuedCommand = null;
+  const queuedCommands = [];
   let commandError = false;
   let savedInputsLoaded = false;
+  let holdMessageUntil = 0;
+  const sneezeReasons = {
+    mic: "The microphone did not start. Check the J9 cable, then restart.",
+    selftest: "Self-test failed. Rebuild and upload the firmware.",
+    memory: "Not enough memory. Report this; the rest of Castform still works."
+  };
+  const commandDone = {
+    bless: 'Playing "Bless you!"',
+    "sneeze-off": "Sneeze helper paused until restart.",
+    "sneeze-on": "Sneeze helper listening."
+  };
 
   function showMessage(text, error = false) {
     message.dataset.error = String(error);
     message.textContent = text;
+  }
+
+  function since(seconds) {
+    if (seconds < 60) return seconds + " sec ago";
+    if (seconds < 7200) return Math.round(seconds / 60) + " min ago";
+    return Math.round(seconds / 3600) + " h ago";
+  }
+
+  function showSneeze(state) {
+    const sneeze = state.sneeze;
+    byId("sneeze").hidden = !sneeze;
+    if (!sneeze) return;
+    const toggle = byId("sneeze-toggle");
+    byId("sneeze-state").textContent = !sneeze.ready
+      ? sneezeReasons[sneeze.reason] || "Sneeze helper unavailable."
+      : !sneeze.enabled ? "Paused until restart."
+      : sneeze.practiceModel ? "Practice model installed: replies are off until a trained model is uploaded."
+      : "Listening for sneezes.";
+    toggle.dataset.sneeze = sneeze.enabled ? "sneeze-off" : "sneeze-on";
+    toggle.textContent = sneeze.enabled ? "Pause until restart" : "Resume listening";
+    toggle.disabled = !sneeze.ready;
+    byId("bless").disabled = !state.speakerReady;
+    const replies = sneeze.replies;
+    byId("sneeze-replies").textContent = replies === 0 ? "No replies yet."
+      : replies + (replies === 1 ? " reply" : " replies") + " since start" +
+        (sneeze.lastReplySecondsAgo >= 0 ? " · last " + since(sneeze.lastReplySecondsAgo) : "");
+    const note = byId("sneeze-note");
+    const custom = Math.abs(sneeze.threshold - sneeze.defaultThreshold) > 0.0005;
+    note.hidden = !custom;
+    note.textContent = custom
+      ? "Custom threshold " + sneeze.threshold.toFixed(2) + " (set in Serial Monitor)."
+      : "";
   }
 
   function showStatus(state) {
@@ -123,8 +177,9 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     byId("hardware").textContent = full
       ? "OLED " + (state.oled ? "ready" : "unavailable") +
         " · I²S " + (state.i2s ? "ready" : "unavailable") +
-        " · Voice " + (state.voice ? "ready" : "unavailable")
+        " · Sneeze helper " + (state.sneeze && state.sneeze.ready ? "ready" : "unavailable")
       : "";
+    showSneeze(state);
     byId("movement").textContent = servo
       ? (!state.servo ? "Servo PWM unavailable" :
         state.pulse === 0 ? "Servo waiting for a command" :
@@ -149,9 +204,14 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     }
   }
 
-  async function exchange(command, first = "", second = "") {
+  async function exchange(command, first = "", second = "", gradual = byId("gradual").checked ? "1" : "0") {
     if (pending) {
-      if (command) queuedCommand = [command, first, second];
+      if (command) {
+        const last = queuedCommands.length - 1;
+        const next = [command, first, second, gradual];
+        if (last >= 0 && queuedCommands[last][0] === command) queuedCommands[last] = next;
+        else queuedCommands.push(next);
+      }
       return;
     }
     pending = true;
@@ -163,7 +223,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
         options.method = "POST";
         options.headers = { "X-Castform": "control" };
         options.body = new URLSearchParams({
-          cmd: command, first, second, gradual: byId("gradual").checked ? "1" : "0"
+          cmd: command, first, second, gradual
         });
       }
       const response = await fetch(command ? "/api/command" : "/api/status", options);
@@ -175,25 +235,30 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
       const state = await response.json();
       showStatus(state);
       if (command) commandError = false;
-      if (!commandError) {
+      if (command && commandDone[command]) {
+        showMessage(commandDone[command]);
+        holdMessageUntil = Date.now() + 3000;
+      } else if (!commandError && Date.now() >= holdMessageUntil) {
         showMessage(state.network + " · " + state.profile + " profile");
       }
     } catch {
       commandError = false;
+      // Unsent clicks are stale once the connection drops; never replay them out of context.
+      queuedCommands.length = 0;
       showMessage("Connection lost. Rejoin Castform Wi-Fi and reload.", true);
     } finally {
       clearTimeout(timer);
       pending = false;
-      if (queuedCommand) {
-        const next = queuedCommand;
-        queuedCommand = null;
-        exchange(...next);
-      }
+      if (queuedCommands.length) exchange(...queuedCommands.shift());
     }
   }
 
   for (const button of document.querySelectorAll("[data-command]")) {
     button.addEventListener("click", () => exchange(button.dataset.command, pulse.value));
+  }
+  // Sneeze actions take no arguments; the firmware rejects extra ones.
+  for (const button of document.querySelectorAll("[data-sneeze]")) {
+    button.addEventListener("click", () => exchange(button.dataset.sneeze));
   }
   pulse.addEventListener("input", () => {
     byId("selected").textContent = pulse.value + " µs";

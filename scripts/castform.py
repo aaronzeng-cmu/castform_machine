@@ -1,4 +1,4 @@
-"""Build and upload Castform's component tests and integrated firmware."""
+"""Build and upload Castform profiles, including the sneeze helper and standalone voice test."""
 
 import argparse
 import os
@@ -20,9 +20,10 @@ PROFILES = {
     "audio": 5,
     "lighting": 6,
     "voice": 7,
+    "sneeze": 9,
     "full": 8,
 }
-SPEECH_PROFILES = {"voice", "full"}
+SPEECH_PROFILES = {"voice"}
 
 
 def arduino(*args):
@@ -90,7 +91,8 @@ def main():
     subcommands = parser.add_subparsers(dest="action", required=True)
     subcommands.add_parser("deps", help="Install the pinned Arduino packages.")
     build_parser = subcommands.add_parser("build", help="Compile a profile without a board.")
-    build_parser.add_argument("profile", choices=[*PROFILES, "all"])
+    build_parser.add_argument("profile", choices=[*PROFILES, "all"],
+                              help="Select a profile or build all nine in bench-test order.")
     upload_parser = subcommands.add_parser("upload", help="Compile and flash a profile.")
     upload_parser.add_argument("profile", choices=PROFILES)
     upload_parser.add_argument("port", help="For example /dev/cu.usbmodem1101 on macOS.")
