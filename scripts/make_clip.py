@@ -1,4 +1,9 @@
-"""Prepare Castform's spoken reply using Python 3.8+ and macOS afconvert."""
+"""Prepare Castform's spoken reply using Python 3.8+ and macOS afconvert.
+
+Writes castform_integration/bless_you_clip_local.h, which Git ignores, so your voice stays on your
+computer; the firmware uses it instead of the committed placeholder whenever it is present.
+--placeholder writes the committed castform_integration/bless_you_clip.h instead.
+"""
 import argparse
 from array import array
 import math
@@ -11,6 +16,8 @@ import wave
 
 RATE = 16000
 ROOT = Path(__file__).resolve().parents[1]
+LOCAL_HEADER = "castform_integration/bless_you_clip_local.h"   # Git-ignored: your own voice
+PLACEHOLDER_HEADER = "castform_integration/bless_you_clip.h"   # committed placeholder voice
 SHORT = "Too short or silent. Record again a bit closer to the phone."
 CLIPPED = "The recording is distorted (too loud). Record again a little further from the phone."
 M4A = "Can't read .m4a on this computer. On a Mac this works directly; elsewhere, save as .wav."
@@ -142,7 +149,7 @@ def prepare(samples):
     return [round(32768*max(-ceiling, min(ceiling, x*high))) for x in clip] + [0]*(RATE//10)
 
 
-def make_clip(path, root, source):
+def make_clip(path, root, source, placeholder=False):
     scratch = root / (".make-clip-" + uuid4().hex)
     scratch.mkdir(parents=True)
     try:
@@ -150,7 +157,7 @@ def make_clip(path, root, source):
     finally:
         shutil.rmtree(scratch)
     preview = root / "recordings/bless-you-preview.wav"
-    header = root / "castform_integration/bless_you_clip.h"
+    header = root / (PLACEHOLDER_HEADER if placeholder else LOCAL_HEADER)
     preview.parent.mkdir(parents=True, exist_ok=True)
     header.parent.mkdir(parents=True, exist_ok=True)
     pcm = array("h", clip)
@@ -180,9 +187,11 @@ def main():
     parser.add_argument("recording", type=Path)
     parser.add_argument("--source")
     parser.add_argument("--output-root", type=Path, default=ROOT)
+    parser.add_argument("--placeholder", action="store_true",
+                        help="write the committed placeholder header instead of your Git-ignored local one")
     args = parser.parse_args()
     try:
-        make_clip(args.recording, args.output_root, args.source or args.recording.name)
+        make_clip(args.recording, args.output_root, args.source or args.recording.name, args.placeholder)
     except (OSError, ValueError, wave.Error, EOFError, subprocess.CalledProcessError) as exc:
         parser.exit(1, str(exc) + "\n")
 

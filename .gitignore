@@ -9,3 +9,4 @@ __pycache__/
 .pytest_cache/
 /recordings/
 /tests/host/build/
+/castform_integration/bless_you_clip_local.h

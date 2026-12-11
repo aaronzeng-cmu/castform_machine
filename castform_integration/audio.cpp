@@ -5,7 +5,13 @@
 #include <cmath>
 
 #if CF_WITH_SNEEZE
+// Your own "Bless you!" from scripts/make_clip.py lives in the Git-ignored bless_you_clip_local.h, so
+// a voice recording never enters the repository. Without it, the committed placeholder voice is used.
+#if __has_include("bless_you_clip_local.h")
+#include "bless_you_clip_local.h"
+#else
 #include "bless_you_clip.h"
+#endif
 #endif
 
 #if CF_WITH_VOICE

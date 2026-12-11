@@ -72,10 +72,14 @@ def check_header_compiles(root, tmp_path, widths):
     assert result.returncode == 0, result.stderr
 
 
-def make_clip(root, samples, rate=c.RATE):
+LOCAL = "castform_integration/bless_you_clip_local.h"
+PLACEHOLDER = "castform_integration/bless_you_clip.h"
+
+
+def make_clip(root, samples, rate=c.RATE, *options):
     path = root/"Bless me.wav"
     sf.write(path, samples, rate, subtype="PCM_16")
-    return run(ROOT/"scripts/make_clip.py", path, "--source", 'owner "voice"', "--output-root", root)
+    return run(ROOT/"scripts/make_clip.py", path, "--source", 'owner "voice"', "--output-root", root, *options)
 
 
 def test_clip_success(tmp_path):
@@ -93,10 +97,28 @@ def test_clip_success(tmp_path):
     message = (f"Clip ready: {len(samples)/sr:.2f} s, chime loudness. Listen first: afplay recordings/bless-you-preview.wav.\n"
                "Then upload: python3 scripts/castform.py upload full <port>")
     assert result.stdout.strip() == message
-    header = (tmp_path/"castform_integration/bless_you_clip.h").read_text()
+    # The owner's voice goes only into the Git-ignored local header.
+    assert not (tmp_path/PLACEHOLDER).exists()
+    header = (tmp_path/LOCAL).read_text()
     assert f"kBlessYouLength = {len(samples)}" in header
     body = header.split("kBlessYouClip[kBlessYouLength] = {")[1].split("}")[0]
     np.testing.assert_array_equal(np.array(re.findall(r"-?\d+", body), dtype=int), samples)
+
+
+def test_clip_placeholder_option_writes_committed_header(tmp_path):
+    tone = 0.4*np.sin(2*np.pi*750*np.arange(round(c.RATE*0.55))/c.RATE)
+    x = np.r_[np.zeros(c.RATE//4), tone, np.zeros(c.RATE//4)]
+    result = make_clip(tmp_path, x, c.RATE, "--placeholder")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path/PLACEHOLDER).exists() and not (tmp_path/LOCAL).exists()
+
+
+def test_local_clip_is_git_ignored_and_preferred():
+    ignored = subprocess.run(["git", "check-ignore", "-q", LOCAL], cwd=ROOT)
+    assert ignored.returncode == 0
+    audio = (ROOT/"castform_integration/audio.cpp").read_text(encoding="utf-8")
+    local, placeholder = audio.index('#include "bless_you_clip_local.h"'), audio.index('#include "bless_you_clip.h"')
+    assert '__has_include("bless_you_clip_local.h")' in audio and local < placeholder
 
 
 @pytest.mark.parametrize("kind,message", [
@@ -114,4 +136,4 @@ def test_clip_refusals(tmp_path, kind, message):
         x[:n//100] = 32767
     result = make_clip(tmp_path, x)
     assert result.returncode != 0 and result.stderr.strip() == message
-    assert not (tmp_path/"castform_integration/bless_you_clip.h").exists()
+    assert not (tmp_path/LOCAL).exists() and not (tmp_path/PLACEHOLDER).exists()
