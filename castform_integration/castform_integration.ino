@@ -473,6 +473,15 @@ void setup() {
     beginNetworking(forceAp);
     startWeb();
   }
+#if CASTFORM_PROFILE == CF_AUDIO
+  // Test the externally powered amplifier without a USB serial connection.
+  if (speakerReady()) {
+    delay(1000);
+    playChime(Form::Sunny);
+    delay(1500);
+    playChime(Form::Rainy);
+  }
+#endif
   printHelp();
 }
 
