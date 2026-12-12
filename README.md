@@ -11,7 +11,7 @@ Run these commands from the repo root with Python 3.8+ and Arduino CLI in your p
 ```sh
 python3 scripts/castform.py deps
 arduino-cli board list
-CASTFORM_PORT=/dev/cu.usbmodem1101
+CASTFORM_PORT=/dev/cu.usbmodem101
 python3 scripts/castform.py upload servo "$CASTFORM_PORT"
 ```
 
