@@ -1,6 +1,7 @@
 #include "castform_network.h"
 
 #include <ArduinoJson.h>
+#include <atomic>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
@@ -11,7 +12,42 @@
 #include "weather_ca.h"
 
 namespace {
+#if CASTFORM_PROFILE == CF_WEATHER
+constexpr uint32_t kStationTimeoutMs = 30000;
+int scanned = -1;
+int matchedChannel = 0;
+int matchedRssi = 0;
+bool attempted = false;
+bool timedOut = false;
+// Event callbacks run on a separate task. Preserve the result before switching to AP.
+std::atomic<bool> associated{false};
+std::atomic<unsigned> disconnectReason{0};
+unsigned timeoutReason = 0;
+bool timeoutAssociated = false;
+
+void diagnoseJoin(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) associated = true;
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    disconnectReason = info.wifi_sta_disconnected.reason;
+  }
+}
+
+void scanConfiguredNetwork() {
+  attempted = true;
+  scanned = WiFi.scanNetworks();
+  for (int i = 0; i < scanned; ++i) {
+    if (WiFi.SSID(i) == CF_WIFI_SSID) {
+      matchedChannel = WiFi.channel(i);
+      matchedRssi = WiFi.RSSI(i);
+      break;
+    }
+  }
+  WiFi.scanDelete();
+  WiFi.onEvent(diagnoseJoin);
+}
+#else
 constexpr uint32_t kStationTimeoutMs = 15000;
+#endif
 constexpr uint32_t kRetryMinMs = 30000;
 constexpr uint32_t kRetryMaxMs = 300000;
 constexpr uint32_t kPollMs = 15 * 60 * 1000;
@@ -113,6 +149,12 @@ void updateStation(uint32_t now) {
   network = Network::Joining;
   fresh = false;
   if (!stationJoined && due(now, firstJoinDeadline)) {
+#if CASTFORM_PROFILE == CF_WEATHER
+    timedOut = true;
+    timeoutReason = disconnectReason.load();
+    timeoutAssociated = associated.load();
+    printWifiDiagnostics();
+#endif
     Serial.println("STA join timed out. Starting local AP.");
     startAp();
   } else if (stationJoined && due(now, nextReconnect)) {
@@ -196,6 +238,26 @@ void updateWeather(uint32_t now) {
 }
 }  // namespace
 
+#if CASTFORM_PROFILE == CF_WEATHER
+void printWifiDiagnostics() {
+  if (!attempted) {
+    Serial.println("Wi-Fi join skipped. Check local_config.h.");
+    return;
+  }
+  if (scanned < 0) Serial.printf("Wi-Fi scan failed (%d).\n", scanned);
+  else if (matchedChannel) Serial.printf("Exact SSID match, channel %d, RSSI %d dBm.\n",
+                                         matchedChannel, matchedRssi);
+  else Serial.printf("No exact SSID match among %d visible networks.\n", scanned);
+  const unsigned reason = timedOut ? timeoutReason : disconnectReason.load();
+  Serial.printf("Join: %s, associated at least once: %s, obtained IP: %s\n",
+                timedOut ? "timed out" : networkName(),
+                (timedOut ? timeoutAssociated : associated.load()) ? "yes" : "no",
+                stationJoined ? "yes" : "no");
+  if (reason) Serial.printf("Last disconnect: %u (%s)\n", reason,
+                            WiFi.STA.disconnectReasonName(static_cast<wifi_err_reason_t>(reason)));
+}
+#endif
+
 void beginNetworking(bool forceAp) {
   if (config::weather) {
     cacheReady = weatherStore.begin("cf-weather");
@@ -213,6 +275,9 @@ void beginNetworking(bool forceAp) {
     WiFi.mode(WIFI_STA);
     esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
     WiFi.setAutoReconnect(false);
+#if CASTFORM_PROFILE == CF_WEATHER
+    scanConfiguredNetwork();
+#endif
     WiFi.begin(CF_WIFI_SSID, CF_WIFI_PASSWORD);
     network = Network::Joining;
     firstJoinDeadline = millis() + kStationTimeoutMs;

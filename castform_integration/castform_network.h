@@ -2,6 +2,9 @@
 
 #include "config.h"
 
+#if CASTFORM_PROFILE == CF_WEATHER
+void printWifiDiagnostics();
+#endif
 void beginNetworking(bool forceAp);
 void updateNetworking(uint32_t now);
 const char* networkName();

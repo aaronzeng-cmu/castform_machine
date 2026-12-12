@@ -289,6 +289,9 @@ void printStatus() {
 void printHelp() {
   Serial.printf("Castform profile: %s\n", config::profile);
   Serial.println("Serial commands: help, status");
+#if CASTFORM_PROFILE == CF_WEATHER
+  Serial.println("Wi-Fi diagnostics: wifi");
+#endif
   if (config::sneeze) {
     Serial.println("Sneeze helper: sneeze, sneeze on, sneeze off, bless, sneeze selftest");
     Serial.println("Watch: sneeze watch on, sneeze watch off");
@@ -319,6 +322,12 @@ void handleSerialLine(String line) {
   if (line.isEmpty()) {
     return;
   }
+#if CASTFORM_PROFILE == CF_WEATHER
+  if (line == "wifi") {
+    printWifiDiagnostics();
+    return;
+  }
+#endif
   if (line == "status") {
     printStatus();
     return;
