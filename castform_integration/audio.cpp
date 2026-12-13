@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "weather_chime.h"
 
 #include <ESP_I2S.h>
 #include <atomic>
@@ -38,22 +39,18 @@ bool voiceMuted() {
   return audioPlaying.load() || motionMute.load();
 }
 
-bool writeTone(float frequency, unsigned durationMs) {
+bool writeWeatherChime(bool isSunny) {
+  using namespace weather_chime;
   constexpr size_t kFrames = 64;
-  constexpr float kTwoPi = 6.2831853f;
-  constexpr int kAttackFrames = 160;
-  constexpr float kAmplitude = 2400.0f;
-  const int total = durationMs * kSampleRate / 1000;
-  const float phaseStep = kTwoPi * frequency / kSampleRate;
+  const int total = (isSunny ? sunnyMs : rainyMs) * kSampleRate / 1000;
   int32_t samples[kFrames * 2];
 
   for (int first = 0; first < total; first += kFrames) {
     const int count = min(static_cast<int>(kFrames), total - first);
     for (int index = 0; index < count; ++index) {
       const int frame = first + index;
-      const float gain = min(kAttackFrames, min(frame, total - frame)) /
-                         static_cast<float>(kAttackFrames);
-      const int32_t sample = static_cast<int32_t>(sinf(frame * phaseStep) * kAmplitude * gain);
+      const int32_t sample = isSunny ? weather_chime::sample(sunny, frame, kSampleRate)
+                                     : weather_chime::sample(rainy, frame, kSampleRate);
       samples[index * 2] = samples[index * 2 + 1] = sample * 65536;
     }
     size_t written = 0;
@@ -85,9 +82,7 @@ bool writeSound(Sound sound) {
     return true;
   }
 #endif
-  const bool sunny = sound == Sound::SunnyChime;
-  return writeTone(sunny ? 660 : 440, 170) && writeTone(0, 30) &&
-         writeTone(sunny ? 880 : 330, 210) && writeTone(0, 100);
+  return writeWeatherChime(sound == Sound::SunnyChime);
 }
 
 void speakerTask(void*) {
