@@ -9,6 +9,8 @@
 #include <esp_timer.h>
 
 namespace {
+bool validThreshold(float value) { return value >= 0.30f && value <= 0.99f; }
+
 constexpr size_t hop = 320;
 struct Block { int16_t samples[hop]; uint32_t sequence; bool muted; };
 enum class Event { Watch, Reply, Busy, SelfTestPass, SelfTestFail };
@@ -201,7 +203,7 @@ void loadSettings() {
   storeReady = prefs.begin("cf-sneeze", false);
   if (storeReady) {
     float t = prefs.getFloat("thr", params.threshold);
-    if (t >= 0.50f && t <= 0.99f) params.threshold = t;
+    if (validThreshold(t)) params.threshold = t;
     float gate = prefs.getFloat("gate", params.gateDb);
     if (std::isfinite(gate) && gate >= 0) params.gateDb = gate;
     float minimum = prefs.getFloat("absmin", params.absMinDb);
@@ -390,8 +392,8 @@ const char* sneezeCommand(const String& verb, const String& first, const String&
     } else {
       char* end;
       float t = strtof(second.c_str(), &end);
-      if (*end || !(t >= .50f && t <= .99f))
-        return "Use a number from 0.50 to 0.99, for example: sneeze threshold 0.85";
+      if (*end || !validThreshold(t))
+        return "Use a number from 0.30 to 0.99, for example: sneeze threshold 0.85";
       if (!storeReady || prefs.putFloat("thr", t) != sizeof(t)) return saveError;
       portENTER_CRITICAL(&paramsLock);
       params.threshold = t;
