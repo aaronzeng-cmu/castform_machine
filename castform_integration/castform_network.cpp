@@ -26,9 +26,14 @@ unsigned slot = 0;
 bool fallbackActive = false;
 bool retryPending = false;
 
+// Only the first pass filters by visibility. Later retries also cover hidden networks.
+bool firstPass = false;
+int32_t bootChannel[profileCount] = {};
+
 // Skip blank slots, including the original slot when only a backup is set.
 unsigned nextProfile(unsigned from) {
-  while (from < profileCount && !profiles[from].ssid[0]) ++from;
+  while (from < profileCount &&
+         (!profiles[from].ssid[0] || (firstPass && !bootChannel[from]))) ++from;
   return from;
 }
 
@@ -74,7 +79,7 @@ constexpr uint32_t kRetryMaxMs = 300000;
 constexpr uint32_t kPollMs = 15 * 60 * 1000;
 constexpr time_t kEarliestTime = 1704067200;  // 2024-01-01 UTC
 
-enum class Network { Off, Joining, LocalAp, Station };
+enum class Network { Off, Scanning, Joining, LocalAp, Station };
 Network network = Network::Off;
 bool stationJoined = false;
 uint32_t joinDeadline = 0;
@@ -152,17 +157,51 @@ void joinProfile(unsigned index, uint32_t now) {
   slot = index;
   retryPending = false;
   network = Network::Joining;
-  joinDeadline = now + kStationTimeoutMs;
+  joinDeadline = now + (firstPass ? 6000 : kStationTimeoutMs);
 #if CASTFORM_PROFILE == CF_WEATHER
   timedOut = false;
   associated = false;
   disconnectReason = 0;
 #endif
   Serial.printf("Joining Wi-Fi slot %u.\n", slot + 1);
-  WiFi.begin(profiles[slot].ssid, profiles[slot].password);
+  WiFi.begin(profiles[slot].ssid, profiles[slot].password, firstPass ? bootChannel[slot] : 0);
+}
+
+void scheduleRetry(uint32_t now) {
+  firstPass = false;
+  // Keep local controls reachable during subsequent rounds, with a capped backoff.
+  if (!fallbackActive) startAp(true);
+  else network = Network::LocalAp;
+  retryPending = true;
+  nextReconnect = now + reconnectMs;
+  reconnectMs = min(kRetryMaxMs, reconnectMs * 2);
+}
+
+void finishBootScan(uint32_t now) {
+  const int count = WiFi.scanComplete();
+  if (count == WIFI_SCAN_RUNNING) return;
+  // A failed scan gives no visibility information. Try the original list directly.
+  firstPass = count >= 0;
+  for (int i = 0; i < count && i < 256; ++i) {
+    if (WiFi.encryptionType(i) == WIFI_AUTH_WPA2_ENTERPRISE) continue;
+    const String ssid = WiFi.SSID(i);
+    for (unsigned j = 0; j < profileCount; ++j) {
+      if (!bootChannel[j] && profiles[j].ssid[0] && ssid == profiles[j].ssid) {
+        bootChannel[j] = WiFi.channel(i);
+      }
+    }
+  }
+  WiFi.scanDelete();
+  const unsigned first = nextProfile(0);
+  if (first == profileCount) scheduleRetry(now);
+  else joinProfile(first, now);
 }
 
 void updateStation(uint32_t now) {
+  if (network == Network::Scanning) {
+    finishBootScan(now);
+    return;
+  }
   // A forced AP or an empty configuration never starts station attempts.
   if (retryPending) {
     if (due(now, nextReconnect)) joinProfile(nextProfile(0), now);
@@ -175,6 +214,7 @@ void updateStation(uint32_t now) {
         WiFi.mode(WIFI_STA);
         fallbackActive = false;
       }
+      firstPass = false;
       network = Network::Station;
       configTime(0, 0, "pool.ntp.org", "time.google.com");
       requestWeatherRefresh();
@@ -206,12 +246,7 @@ void updateStation(uint32_t now) {
     return;
   }
 
-  // Keep local controls reachable during subsequent rounds, with a capped backoff.
-  if (!fallbackActive) startAp(true);
-  else network = Network::LocalAp;
-  retryPending = true;
-  nextReconnect = now + reconnectMs;
-  reconnectMs = min(kRetryMaxMs, reconnectMs * 2);
+  scheduleRetry(now);
 }
 
 Reading fetchReading() {
@@ -328,6 +363,12 @@ void beginNetworking(bool forceAp) {
     WiFi.setAutoReconnect(false);
 #if CASTFORM_PROFILE == CF_WEATHER
     scanConfiguredNetworks();
+#elif CASTFORM_PROFILE == CF_FULL
+    WiFi.setScanTimeout(4000);
+    if (WiFi.scanNetworks(true, false, false, 120) == WIFI_SCAN_RUNNING) {
+      network = Network::Scanning;
+      return;
+    }
 #endif
     joinProfile(first, millis());
   } else {
@@ -352,6 +393,7 @@ const char* networkName() {
   switch (network) {
     case Network::Station: return "Wi-Fi station";
     case Network::LocalAp: return apName;
+    case Network::Scanning: return "Wi-Fi scanning";
     case Network::Joining: return "Wi-Fi joining";
     default: return "Offline";
   }
