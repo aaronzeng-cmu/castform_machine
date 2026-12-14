@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <atomic>
 #include <HTTPClient.h>
+#include <ESPmDNS.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -378,6 +379,19 @@ void beginNetworking(bool forceAp) {
 
 void updateNetworking(uint32_t now) {
   updateStation(now);
+  // ESPmDNS tracks the predefined AP and station interfaces across reconnects.
+  static bool advertised = false;
+  static uint32_t nextAttempt = 0;
+  if (!advertised && (network == Network::Station || network == Network::LocalAp ||
+                      fallbackActive) && due(now, nextAttempt)) {
+    if (MDNS.begin("castform") && MDNS.addService("http", "tcp", 80)) {
+      advertised = true;
+      Serial.println("Control page: http://castform.local/");
+    } else {
+      MDNS.end();
+      nextAttempt = now + kRetryMinMs;
+    }
+  }
   if (weatherResults != nullptr) {
     updateWeather(now);
   }
@@ -397,6 +411,11 @@ const char* networkName() {
     case Network::Joining: return "Wi-Fi joining";
     default: return "Offline";
   }
+}
+
+const char* displayNetworkName() {
+  if (network == Network::Station) return profiles[slot].ssid;
+  return networkName();
 }
 
 String networkAddress() {

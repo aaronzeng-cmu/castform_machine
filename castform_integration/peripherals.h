@@ -37,6 +37,7 @@ private:
 };
 
 bool beginOled();
-void showOled(Form form, const char* mode, const char* detail, uint16_t target);
+void showOled(Form form, const char* mode, const char* detail, uint16_t target,
+              const char* network, const char* address);
 void beginLighting();
 void showLighting(Form form);

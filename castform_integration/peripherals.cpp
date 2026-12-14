@@ -108,30 +108,53 @@ bool beginOled() {
   return true;
 }
 
-void showOled(Form form, const char* mode, const char* detail, uint16_t target) {
-  static char lastFrame[80] = "";
-  char frame[sizeof(lastFrame)];
-  snprintf(frame, sizeof(frame), "%s/%s/%s/%u", formName(form), mode, detail, target);
-  if (strcmp(frame, lastFrame) == 0) {
-    return;
+void showOled(Form form, const char* mode, const char* detail, uint16_t target,
+              const char* network, const char* address) {
+  // One 128-pixel row fits 21 six-pixel characters. Reserve the last three for
+  // ellipsis and replace unsupported UTF-8 characters once per code point.
+  char label[22] = {};
+  size_t used = 0;
+  for (const unsigned char* c = reinterpret_cast<const unsigned char*>(network); *c; ++c) {
+    if ((*c & 0xc0) == 0x80) continue;
+    if (used == 21) {
+      strcpy(label + 18, "...");
+      break;
+    }
+    label[used++] = *c >= 32 && *c <= 126 ? *c : '?';
   }
+
+  static char lastFrame[96] = "";
+  char frame[sizeof(lastFrame)];
+  snprintf(frame, sizeof(frame), "%s/%s/%s/%u/%s/%s", formName(form), mode, detail,
+           target, label, address);
+  if (strcmp(frame, lastFrame) == 0) return;
   strcpy(lastFrame, frame);
 
   oled.clearDisplay();
+  oled.setTextWrap(false);
   oled.setTextColor(SSD1306_WHITE);
-  oled.setCursor(0, 0);
-  oled.setTextSize(1);
-  oled.println(F("Castform"));
-  oled.setCursor(0, 13);
+  oled.setCursor(0, 3);
   oled.setTextSize(2);
-  oled.println(formName(form));
+  oled.print(formName(form));
   oled.setTextSize(1);
-  oled.setCursor(0, 34);
-  oled.println(mode);
-  if (target != 0) {
-    oled.printf("%u us\n", target);
+  oled.setCursor(0, 22);
+  oled.print(mode);
+  if (*detail) {
+    oled.setCursor(128 - 6 * strlen(detail), 22);
+    oled.print(detail);
   }
-  oled.println(detail);
+  if (*label) {
+    oled.drawFastHLine(0, 34, 128, SSD1306_WHITE);
+    oled.setCursor(0, 39);
+    oled.print(label);
+    oled.setCursor(0, 50);
+    oled.print(address);
+  }
+  // Keep the commanded pulse visible during calibration only.
+  if (target && (form == Form::Manual || !*label)) {
+    oled.setCursor(86, 8);
+    oled.printf("%u us", target);
+  }
   oled.display();
 }
 

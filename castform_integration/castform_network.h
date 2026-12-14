@@ -10,6 +10,8 @@ void updateNetworking(uint32_t now);
 const char* networkName();
 unsigned wifiSlot();
 String networkAddress();
+// Only for the local screen. Do not include the SSID in public status or logs.
+const char* displayNetworkName();
 
 const char* weatherSource();
 Form weatherForm();

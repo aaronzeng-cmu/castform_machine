@@ -558,7 +558,18 @@ void loop() {
     updateFullTest(now);
   }
   if (oledReady) {
-    showOled(activeForm, currentMode(), config::weather ? weatherSource() : "", servo.target());
+    // Refresh DHCP information periodically without querying the stack on every loop.
+    static String address;
+    static uint32_t lastAddressCheck = 0;
+    static const char* previousNetwork = nullptr;
+    const char* label = config::web ? displayNetworkName() : "";
+    if (config::web && (label != previousNetwork || now - lastAddressCheck >= 1000)) {
+      previousNetwork = label;
+      lastAddressCheck = now;
+      address = networkAddress();
+    }
+    showOled(activeForm, currentMode(), config::weather ? weatherSource() : "",
+             servo.target(), label, address.c_str());
   }
   delay(2);
 }
