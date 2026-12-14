@@ -123,7 +123,7 @@ const char* dispatch(const String& command, const String& first, const String& s
     return sneezeCommand(command, first, second, commandReply);
   }
 #endif
-  if (command == "sunny" || command == "rainy" || command == "toggle") {
+  if (command == "sunny" || command == "rainy" || command == "snow" || command == "toggle") {
     if (!config::servo && !config::oled && !config::audio && !config::lighting) {
       return "Form commands are available in servo, OLED, audio, lighting, and full.";
     }
@@ -132,6 +132,8 @@ const char* dispatch(const String& command, const String& first, const String& s
       next = Form::Sunny;
     } else if (command == "rainy") {
       next = Form::Rainy;
+    } else if (command == "snow") {
+      next = Form::Snow;
     }
 
     if (!setForm(next, gradual, now)) {
@@ -170,7 +172,8 @@ const char* dispatch(const String& command, const String& first, const String& s
     // A saved endpoint takes effect on the next form command.
     automatic = false;
     clearLoad();
-    servo.hold();
+    if (servo.moving()) activeForm = Form::Manual;
+    if (!servo.release()) return "Servo PWM release failed.";
     return nullptr;
   }
 
@@ -207,7 +210,8 @@ const char* dispatch(const String& command, const String& first, const String& s
   if (config::servo && command == "stop") {
     automatic = false;
     clearLoad();
-    servo.hold();
+    if (servo.moving()) activeForm = Form::Manual;
+    if (!servo.release()) return "Servo PWM release failed.";
     return nullptr;
   }
   if (config::lighting && !config::full && command == "off") {
@@ -256,6 +260,7 @@ void makeStatus(JsonDocument& status) {
   status["sunnyPulse"] = sunnyPulse;
   status["rainyPulse"] = rainyPulse;
   status["servo"] = servo.ready();
+  status["servoDriving"] = servo.driving();
   status["oled"] = oledReady;
   status["i2s"] = audioBusReady();
   if (!config::full) status["voice"] = voiceReady;
@@ -325,9 +330,9 @@ void printHelp() {
     if (!config::full) Serial.println("Microphone recording: capture");
   }
   if (config::servo) {
-    Serial.println("Servo: sunny, rainy, center, pulse 1500, save 1100 1900, stop");
+    Serial.println("Servo: sunny, rainy, snow, center, pulse 1500, save 1100 1900, stop");
   } else if (config::oled || config::audio || config::lighting) {
-    Serial.println("Bench actions: sunny, rainy");
+    Serial.println("Bench actions: sunny, rainy, snow");
   }
   if (config::lighting && !config::full) {
     Serial.println("Lighting: off");
@@ -453,7 +458,7 @@ void checkVoice(uint32_t now) {
 }
 
 void updateFullTest(uint32_t now) {
-  if (loadRunning && !servo.moving() && reached(now, nextTransition)) {
+  if (loadRunning && !servo.driving() && !servo.moving() && reached(now, nextTransition)) {
     if (transitionsLeft == 0) {
       Serial.println("Full-load test complete.");
       clearLoad();

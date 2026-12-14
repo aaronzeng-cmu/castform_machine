@@ -9,6 +9,7 @@ constexpr uint8_t kServoBits = 14;
 constexpr uint32_t kServoHz = 50;
 constexpr uint32_t kServoPeriodUs = 1000000 / kServoHz;
 constexpr uint32_t kServoStepMs = 20;
+constexpr uint32_t kSettleMs = 500;
 constexpr int kStepUs = 20;  // 530 to 2470 us in approximately 1.94 s.
 constexpr uint32_t kDebounceMs = 30;
 constexpr uint32_t kLongPressMs = 800;
@@ -37,8 +38,22 @@ bool ServoMotion::writePulse(uint16_t pulse) {
     Serial.println("Servo PWM write failed.");
     return false;
   }
+  driving_ = true;
   pulse_ = pulse;
   return true;
+}
+
+// Keep the last commanded position for the next ramp. There is no shaft feedback.
+bool ServoMotion::release() {
+  target_ = pulse_;
+  if (!driving_) return ready_;
+  if (!ledcWrite(config::servoPin, 0)) {
+    ready_ = false;
+    Serial.println("Servo PWM release failed.");
+    return false;
+  }
+  driving_ = false;
+  return ready_;
 }
 
 bool ServoMotion::command(uint16_t pulse, bool gradual, uint32_t now) {
@@ -46,6 +61,8 @@ bool ServoMotion::command(uint16_t pulse, bool gradual, uint32_t now) {
     return false;
   }
 
+  // Repeating an endpoint must not extend the settling time or restart PWM.
+  if (pulse == target_ && (gradual || !moving())) return true;
   // A new boot has no current command. Start a ramp at the center pulse.
   if ((!gradual || pulse_ == 0) && !writePulse(gradual ? config::pulseCenter : pulse)) {
     return false;
@@ -56,7 +73,11 @@ bool ServoMotion::command(uint16_t pulse, bool gradual, uint32_t now) {
 }
 
 void ServoMotion::update(uint32_t now) {
-  if (!ready_ || !moving() || now - lastStep_ < kServoStepMs) {
+  if (!moving()) {
+    if (driving_ && now - lastStep_ >= kSettleMs) release();
+    return;
+  }
+  if (!ready_ || now - lastStep_ < kServoStepMs) {
     return;
   }
   lastStep_ = now;
@@ -170,6 +191,8 @@ void showLighting(Form form) {
     color = pixels.Color(255, 145, 20);
   } else if (form == Form::Rainy) {
     color = pixels.Color(20, 110, 255);
+  } else if (form == Form::Snow) {
+    color = pixels.Color(165, 225, 255);
   }
   pixels.fill(color);
   pixels.show();

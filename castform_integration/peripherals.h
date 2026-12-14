@@ -7,7 +7,8 @@ public:
   bool begin();
   bool command(uint16_t pulse, bool gradual, uint32_t now);
   void update(uint32_t now);
-  void hold() { target_ = pulse_; }
+  bool release();
+  bool driving() const { return driving_; }
   bool ready() const { return ready_; }
   bool moving() const { return pulse_ != target_; }
   uint16_t pulse() const { return pulse_; }
@@ -15,6 +16,7 @@ public:
 
 private:
   bool writePulse(uint16_t pulse);
+  bool driving_ = false;
   bool ready_ = false;
   uint16_t pulse_ = 0;
   uint16_t target_ = 0;

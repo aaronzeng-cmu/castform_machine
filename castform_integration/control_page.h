@@ -26,6 +26,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
       cursor: pointer;
     }
     button[data-command="sunny"] { background: #ffefc9; border-color: #d7b165; }
+    button[data-command="snow"] { background: #edfbff; border-color: #abcedd; }
     button[data-command="rainy"] { background: #e3f1fa; border-color: #8db8d6; }
     button:disabled { opacity: .6; cursor: default; }
     :focus-visible { outline: 3px solid #17608a; outline-offset: 2px; }
@@ -57,8 +58,9 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     <div class="actions">
       <button data-command="sunny">Sunny</button>
       <button data-command="rainy">Rainy</button>
+      <button data-command="snow">Snow</button>
       <button data-command="center">Center servo</button>
-      <button data-command="stop">Hold position</button>
+      <button data-command="stop">Stop &amp; release</button>
     </div>
     <label><input id="gradual" type="checkbox" checked> Gradual movement</label>
     <div>
@@ -188,6 +190,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     byId("movement").textContent = servo
       ? (!state.servo ? "Servo PWM unavailable" :
         state.pulse === 0 ? "Servo waiting for a command" :
+        !state.servoDriving && state.pulse === state.target ? "Signal off · Last command " + state.pulse + " µs" :
         "PWM " + state.pulse + " µs · Target " + state.target + " µs")
       : "";
     if (servo && !savedInputsLoaded) {
@@ -212,6 +215,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
   async function exchange(command, first = "", second = "", gradual = byId("gradual").checked ? "1" : "0") {
     if (pending) {
       if (command) {
+        if (command === "stop") queuedCommands.length = 0;
         const last = queuedCommands.length - 1;
         const next = [command, first, second, gradual];
         if (last >= 0 && queuedCommands[last][0] === command) queuedCommands[last] = next;

@@ -24,7 +24,7 @@ namespace {
 constexpr uint32_t kSampleRate = 16000;
 I2SClass audioBus;
 bool busStarted = false;
-enum class Sound : uint8_t { SunnyChime, RainyChime, BlessYou };
+enum class Sound : uint8_t { SunnyChime, RainyChime, SnowChime, BlessYou };
 QueueHandle_t soundQueue = nullptr;
 SemaphoreHandle_t speakerLock = nullptr;
 std::atomic<bool> audioPlaying{false};
@@ -39,18 +39,18 @@ bool voiceMuted() {
   return audioPlaying.load() || motionMute.load();
 }
 
-bool writeWeatherChime(bool isSunny) {
+template <unsigned N>
+bool writeWeatherChime(const weather_chime::Note (&notes)[N], int durationMs) {
   using namespace weather_chime;
   constexpr size_t kFrames = 64;
-  const int total = (isSunny ? sunnyMs : rainyMs) * kSampleRate / 1000;
+  const int total = durationMs * kSampleRate / 1000;
   int32_t samples[kFrames * 2];
 
   for (int first = 0; first < total; first += kFrames) {
     const int count = min(static_cast<int>(kFrames), total - first);
     for (int index = 0; index < count; ++index) {
       const int frame = first + index;
-      const int32_t sample = isSunny ? weather_chime::sample(sunny, frame, kSampleRate)
-                                     : weather_chime::sample(rainy, frame, kSampleRate);
+      const int32_t sample = weather_chime::sample(notes, frame, kSampleRate);
       samples[index * 2] = samples[index * 2 + 1] = sample * 65536;
     }
     size_t written = 0;
@@ -82,7 +82,10 @@ bool writeSound(Sound sound) {
     return true;
   }
 #endif
-  return writeWeatherChime(sound == Sound::SunnyChime);
+  using namespace weather_chime;
+  if (sound == Sound::SnowChime) return writeWeatherChime(snow, snowMs);
+  if (sound == Sound::SunnyChime) return writeWeatherChime(sunny, sunnyMs);
+  return writeWeatherChime(rainy, rainyMs);
 }
 
 void speakerTask(void*) {
@@ -219,8 +222,9 @@ bool beginVoice() {
 }
 
 void playChime(Form form) {
-  if (soundQueue && (form == Form::Sunny || form == Form::Rainy)) {
-    const Sound sound = form == Form::Sunny ? Sound::SunnyChime : Sound::RainyChime;
+  if (soundQueue && (form == Form::Sunny || form == Form::Rainy || form == Form::Snow)) {
+    const Sound sound = form == Form::Sunny ? Sound::SunnyChime :
+                        form == Form::Snow ? Sound::SnowChime : Sound::RainyChime;
     xSemaphoreTake(speakerLock, portMAX_DELAY);
     xQueueOverwrite(soundQueue, &sound);
     xSemaphoreGive(speakerLock);

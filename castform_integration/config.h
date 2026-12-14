@@ -98,13 +98,14 @@ constexpr uint16_t loadTransitions = 12;
 constexpr uint32_t loadIntervalMs = 3000;
 }  // namespace config
 
-enum class Form : uint8_t { Idle, Sunny, Rainy, Manual };
+enum class Form : uint8_t { Idle, Sunny, Rainy, Snow, Manual };
 enum class VoiceCommand : uint8_t { None, Sunny, Rainy, Toggle };
 
 inline const char* formName(Form form) {
   switch (form) {
     case Form::Sunny: return "Sunny";
     case Form::Rainy: return "Rainy";
+    case Form::Snow: return "Snow";
     case Form::Manual: return "Manual";
     default: return "Idle";
   }

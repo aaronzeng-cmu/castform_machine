@@ -26,6 +26,18 @@ constexpr Note rainy[] = {
     {960, 315, 830.61f, .22f}, {1200, 280, 830.61f, .15f},
 };
 
+// Tchaikovsky, Dance of the Sugar Plum Fairy. Short celesta phrase in E minor.
+constexpr Note snow[] = {
+    {0, 355, 1567.98f, .79f}, {215, 250, 1318.51f, .67f},
+    {320, 225, 1567.98f, .62f}, {425, 320, 1479.98f, .77f},
+    {640, 230, 1244.51f, .63f}, {745, 230, 1318.51f, .67f},
+    {850, 200, 1174.66f, .69f}, {1000, 190, 1174.66f, .61f},
+    {1150, 205, 1174.66f, .64f}, {1360, 550, 987.77f, .78f},
+    {0, 410, 329.63f, .31f}, {425, 390, 246.94f, .28f},
+    {850, 435, 493.88f, .24f}, {1360, 540, 329.63f, .33f},
+    {1380, 520, 659.26f, .22f},
+};
+
 template <unsigned N>
 int16_t sample(const Note (&notes)[N], int frame, int rate) {
   float mix = 0;
@@ -45,6 +57,7 @@ int16_t sample(const Note (&notes)[N], int frame, int rate) {
   return int16_t(3400.f * mix);
 }
 
+constexpr int snowMs = 1960;
 constexpr int sunnyMs = 1350;
 constexpr int rainyMs = 1530;
 }  // namespace weather_chime
