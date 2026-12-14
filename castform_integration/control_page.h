@@ -49,6 +49,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     <p class="readout" id="state">Waiting for board status</p>
     <p class="details" id="hardware"></p>
     <p class="details" id="movement"></p>
+    <p class="details" id="boot-info"></p>
   </section>
 
   <section id="servo" hidden>
@@ -173,6 +174,9 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     byId("weather").hidden = !weather;
     byId("auto").hidden = !full;
     byId("load").hidden = !full;
+    byId("boot-info").textContent = state.resetReason
+      ? "Last reset " + state.resetReason + " (" + state.resetCode + ") · Uptime " + state.uptime + " s"
+      : "";
     byId("state").textContent = state.form + " · " + state.mode;
     byId("hardware").textContent = full
       ? "OLED " + (state.oled ? "ready" : "unavailable") +

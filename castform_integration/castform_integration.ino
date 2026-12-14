@@ -219,7 +219,32 @@ const char* dispatch(const String& command, const String& first, const String& s
   return "Command unavailable in this profile.";
 }
 
+// The SDK retains the cause of this boot. Reading it needs no flash writes.
+const char* resetLabel(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_EXT: return "EXT";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_SDIO: return "SDIO";
+    case ESP_RST_USB: return "USB";
+    case ESP_RST_JTAG: return "JTAG";
+    case ESP_RST_EFUSE: return "EFUSE";
+    case ESP_RST_PWR_GLITCH: return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP: return "CPU_LOCKUP";
+    default: return "UNKNOWN";
+  }
+}
+
 void makeStatus(JsonDocument& status) {
+  const auto reason = esp_reset_reason();
+  status["resetReason"] = resetLabel(reason);
+  status["resetCode"] = static_cast<int>(reason);
   status["profile"] = config::profile;
   status["form"] = formName(activeForm);
   status["mode"] = currentMode();
