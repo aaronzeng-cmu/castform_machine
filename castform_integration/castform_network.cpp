@@ -12,11 +12,31 @@
 #include "weather_ca.h"
 
 namespace {
+struct WifiProfile {
+  const char* ssid;
+  const char* password;
+};
+constexpr WifiProfile profiles[] = {
+    {CF_WIFI_SSID, CF_WIFI_PASSWORD},
+    {CF_WIFI_SSID_2, CF_WIFI_PASSWORD_2},
+    {CF_WIFI_SSID_3, CF_WIFI_PASSWORD_3},
+};
+constexpr unsigned profileCount = sizeof(profiles) / sizeof(profiles[0]);
+unsigned slot = 0;
+bool fallbackActive = false;
+bool retryPending = false;
+
+// Skip blank slots, including the original slot when only a backup is set.
+unsigned nextProfile(unsigned from) {
+  while (from < profileCount && !profiles[from].ssid[0]) ++from;
+  return from;
+}
+
 #if CASTFORM_PROFILE == CF_WEATHER
 constexpr uint32_t kStationTimeoutMs = 30000;
 int scanned = -1;
-int matchedChannel = 0;
-int matchedRssi = 0;
+int matchedChannel[profileCount] = {};
+int matchedRssi[profileCount] = {};
 bool attempted = false;
 bool timedOut = false;
 // Event callbacks run on a separate task. Preserve the result before switching to AP.
@@ -32,14 +52,15 @@ void diagnoseJoin(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
-void scanConfiguredNetwork() {
+void scanConfiguredNetworks() {
   attempted = true;
   scanned = WiFi.scanNetworks();
   for (int i = 0; i < scanned; ++i) {
-    if (WiFi.SSID(i) == CF_WIFI_SSID) {
-      matchedChannel = WiFi.channel(i);
-      matchedRssi = WiFi.RSSI(i);
-      break;
+    for (unsigned j = 0; j < profileCount; ++j) {
+      if (profiles[j].ssid[0] && !matchedChannel[j] && WiFi.SSID(i) == profiles[j].ssid) {
+        matchedChannel[j] = WiFi.channel(i);
+        matchedRssi[j] = WiFi.RSSI(i);
+      }
     }
   }
   WiFi.scanDelete();
@@ -56,7 +77,7 @@ constexpr time_t kEarliestTime = 1704067200;  // 2024-01-01 UTC
 enum class Network { Off, Joining, LocalAp, Station };
 Network network = Network::Off;
 bool stationJoined = false;
-uint32_t firstJoinDeadline = 0;
+uint32_t joinDeadline = 0;
 uint32_t nextReconnect = 0;
 uint32_t reconnectMs = kRetryMinMs;
 char apName[24] = "";
@@ -112,12 +133,13 @@ bool validReading(const Reading& reading) {
   return reading.time >= kEarliestTime && classify(reading.code) != Form::Idle;
 }
 
-void startAp() {
+void startAp(bool allowRetry = false) {
   snprintf(apName, sizeof(apName), "Castform-%04X",
            static_cast<unsigned>((ESP.getEfuseMac() >> 32) & 0xFFFF));
-  WiFi.mode(WIFI_AP);
+  WiFi.mode(allowRetry ? WIFI_AP_STA : WIFI_AP);
   if (WiFi.softAP(apName, CF_AP_PASSWORD, CF_AP_CHANNEL, false, 2)) {
     esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+    fallbackActive = allowRetry;
     network = Network::LocalAp;
     Serial.printf("Join %s, then open http://%s\n", apName, WiFi.softAPIP().toString().c_str());
   } else {
@@ -126,42 +148,70 @@ void startAp() {
   }
 }
 
+void joinProfile(unsigned index, uint32_t now) {
+  slot = index;
+  retryPending = false;
+  network = Network::Joining;
+  joinDeadline = now + kStationTimeoutMs;
+#if CASTFORM_PROFILE == CF_WEATHER
+  timedOut = false;
+  associated = false;
+  disconnectReason = 0;
+#endif
+  Serial.printf("Joining Wi-Fi slot %u.\n", slot + 1);
+  WiFi.begin(profiles[slot].ssid, profiles[slot].password);
+}
+
 void updateStation(uint32_t now) {
-  if (network != Network::Joining && network != Network::Station) {
+  // A forced AP or an empty configuration never starts station attempts.
+  if (retryPending) {
+    if (due(now, nextReconnect)) joinProfile(nextProfile(0), now);
     return;
   }
+  if (network != Network::Joining && network != Network::Station) return;
   if (WiFi.status() == WL_CONNECTED) {
     if (network != Network::Station) {
+      if (fallbackActive) {
+        WiFi.mode(WIFI_STA);
+        fallbackActive = false;
+      }
       network = Network::Station;
       configTime(0, 0, "pool.ntp.org", "time.google.com");
       requestWeatherRefresh();
-      Serial.printf("STA connected. Open http://%s\n", WiFi.localIP().toString().c_str());
+      Serial.printf("STA connected (slot %u). Open http://%s\n", slot + 1,
+                    WiFi.localIP().toString().c_str());
     }
     stationJoined = true;
-    nextReconnect = now + kRetryMinMs;
     reconnectMs = kRetryMinMs;
     return;
   }
 
   if (network == Network::Station) {
     ++generation;
+    fresh = false;
+    joinProfile(nextProfile(0), now);
+    return;
   }
-  network = Network::Joining;
-  fresh = false;
-  if (!stationJoined && due(now, firstJoinDeadline)) {
+  if (!due(now, joinDeadline)) return;
 #if CASTFORM_PROFILE == CF_WEATHER
-    timedOut = true;
-    timeoutReason = disconnectReason.load();
-    timeoutAssociated = associated.load();
-    printWifiDiagnostics();
+  timedOut = true;
+  timeoutReason = disconnectReason.load();
+  timeoutAssociated = associated.load();
+  printWifiDiagnostics();
 #endif
-    Serial.println("STA join timed out. Starting local AP.");
-    startAp();
-  } else if (stationJoined && due(now, nextReconnect)) {
-    WiFi.reconnect();
-    nextReconnect = now + reconnectMs;
-    reconnectMs = min(kRetryMaxMs, reconnectMs * 2);
+  WiFi.disconnect();
+  const unsigned next = nextProfile(slot + 1);
+  if (next < profileCount) {
+    joinProfile(next, now);
+    return;
   }
+
+  // Keep local controls reachable during subsequent rounds, with a capped backoff.
+  if (!fallbackActive) startAp(true);
+  else network = Network::LocalAp;
+  retryPending = true;
+  nextReconnect = now + reconnectMs;
+  reconnectMs = min(kRetryMaxMs, reconnectMs * 2);
 }
 
 Reading fetchReading() {
@@ -245,8 +295,8 @@ void printWifiDiagnostics() {
     return;
   }
   if (scanned < 0) Serial.printf("Wi-Fi scan failed (%d).\n", scanned);
-  else if (matchedChannel) Serial.printf("Exact SSID match, channel %d, RSSI %d dBm.\n",
-                                         matchedChannel, matchedRssi);
+  else if (matchedChannel[slot]) Serial.printf("Exact SSID match, channel %d, RSSI %d dBm.\n",
+                                         matchedChannel[slot], matchedRssi[slot]);
   else Serial.printf("No exact SSID match among %d visible networks.\n", scanned);
   const unsigned reason = timedOut ? timeoutReason : disconnectReason.load();
   Serial.printf("Join: %s, associated at least once: %s, obtained IP: %s\n",
@@ -271,17 +321,15 @@ void beginNetworking(bool forceAp) {
   }
 
   WiFi.persistent(false);
-  if (config::weather && !forceAp && CF_WIFI_SSID[0] != '\0') {
+  const unsigned first = nextProfile(0);
+  if (config::weather && !forceAp && first < profileCount) {
     WiFi.mode(WIFI_STA);
     esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
     WiFi.setAutoReconnect(false);
 #if CASTFORM_PROFILE == CF_WEATHER
-    scanConfiguredNetwork();
+    scanConfiguredNetworks();
 #endif
-    WiFi.begin(CF_WIFI_SSID, CF_WIFI_PASSWORD);
-    network = Network::Joining;
-    firstJoinDeadline = millis() + kStationTimeoutMs;
-    Serial.println("Joining configured Wi-Fi.");
+    joinProfile(first, millis());
   } else {
     startAp();
   }
@@ -294,7 +342,13 @@ void updateNetworking(uint32_t now) {
   }
 }
 
+unsigned wifiSlot() {
+  if (network == Network::Station || network == Network::Joining) return slot + 1;
+  return 0;
+}
+
 const char* networkName() {
+  if (fallbackActive) return apName;
   switch (network) {
     case Network::Station: return "Wi-Fi station";
     case Network::LocalAp: return apName;
@@ -307,7 +361,7 @@ String networkAddress() {
   if (network == Network::Station) {
     return WiFi.localIP().toString();
   }
-  if (network == Network::LocalAp) {
+  if (network == Network::LocalAp || fallbackActive) {
     return WiFi.softAPIP().toString();
   }
   return "";

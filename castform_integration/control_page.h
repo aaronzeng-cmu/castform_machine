@@ -91,7 +91,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
 
   <section id="load" hidden>
     <h2>Full-load test</h2>
-    <p id="load-state">12 transitions, one every 3 seconds.</p>
+    <p id="load-state">12 transitions, at least 3 seconds apart.</p>
     <div class="actions">
       <button data-command="load">Run test</button>
       <button data-command="stop">Stop test</button>
@@ -175,7 +175,8 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     byId("auto").hidden = !full;
     byId("load").hidden = !full;
     byId("boot-info").textContent = state.resetReason
-      ? "Last reset " + state.resetReason + " (" + state.resetCode + ") · Uptime " + state.uptime + " s"
+      ? "Last reset " + state.resetReason + " (" + state.resetCode + ") · Uptime " + state.uptime + " s" +
+        (state.wifiSlot ? " · Wi-Fi slot " + state.wifiSlot : "")
       : "";
     byId("state").textContent = state.form + " · " + state.mode;
     byId("hardware").textContent = full
@@ -204,7 +205,7 @@ const char kControlPage[] PROGMEM = R"CASTFORM(<!doctype html>
     if (full) {
       byId("load-state").textContent = state.loadRunning
         ? state.transitionsLeft + " of 12 transitions remaining"
-        : "12 transitions, one every 3 seconds.";
+        : "12 transitions, at least 3 seconds apart.";
     }
   }
 

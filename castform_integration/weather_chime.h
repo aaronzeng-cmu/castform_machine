@@ -42,7 +42,7 @@ int16_t sample(const Note (&notes)[N], int frame, int rate) {
         (.14f * sinf(2.f * phase) + .05f * sinf(3.01f * phase));
     mix += note.level * attack * decay * decay * bell;
   }
-  return int16_t(2400.f * mix);
+  return int16_t(3400.f * mix);
 }
 
 constexpr int sunnyMs = 1350;

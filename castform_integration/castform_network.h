@@ -8,6 +8,7 @@ void printWifiDiagnostics();
 void beginNetworking(bool forceAp);
 void updateNetworking(uint32_t now);
 const char* networkName();
+unsigned wifiSlot();
 String networkAddress();
 
 const char* weatherSource();

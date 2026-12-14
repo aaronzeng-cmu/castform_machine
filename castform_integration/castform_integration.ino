@@ -249,6 +249,7 @@ void makeStatus(JsonDocument& status) {
   status["form"] = formName(activeForm);
   status["mode"] = currentMode();
   status["network"] = networkName();
+  status["wifiSlot"] = wifiSlot();
   status["address"] = networkAddress();
   status["pulse"] = servo.pulse();
   status["target"] = servo.target();
@@ -452,7 +453,7 @@ void checkVoice(uint32_t now) {
 }
 
 void updateFullTest(uint32_t now) {
-  if (loadRunning && reached(now, nextTransition)) {
+  if (loadRunning && !servo.moving() && reached(now, nextTransition)) {
     if (transitionsLeft == 0) {
       Serial.println("Full-load test complete.");
       clearLoad();

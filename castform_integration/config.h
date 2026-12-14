@@ -34,6 +34,18 @@
 #ifndef CF_WIFI_PASSWORD
 #define CF_WIFI_PASSWORD ""
 #endif
+#ifndef CF_WIFI_SSID_2
+#define CF_WIFI_SSID_2 ""
+#endif
+#ifndef CF_WIFI_PASSWORD_2
+#define CF_WIFI_PASSWORD_2 ""
+#endif
+#ifndef CF_WIFI_SSID_3
+#define CF_WIFI_SSID_3 ""
+#endif
+#ifndef CF_WIFI_PASSWORD_3
+#define CF_WIFI_PASSWORD_3 ""
+#endif
 #ifndef CF_AP_PASSWORD
 #define CF_AP_PASSWORD "castform-test"
 #endif

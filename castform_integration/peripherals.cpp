@@ -9,7 +9,7 @@ constexpr uint8_t kServoBits = 14;
 constexpr uint32_t kServoHz = 50;
 constexpr uint32_t kServoPeriodUs = 1000000 / kServoHz;
 constexpr uint32_t kServoStepMs = 20;
-constexpr int kStepUs = 20;
+constexpr int kStepUs = 10;  // 530 to 2470 us in approximately 3.88 s.
 constexpr uint32_t kDebounceMs = 30;
 constexpr uint32_t kLongPressMs = 800;
 constexpr uint8_t kOledAddress = 0x3C;
@@ -100,8 +100,12 @@ bool beginOled() {
     return false;
   }
   Wire.beginTransmission(kOledAddress);
-  return Wire.endTransmission() == 0 &&
-         oled.begin(SSD1306_SWITCHCAPVCC, kOledAddress, false, false);
+  if (Wire.endTransmission() != 0 ||
+      !oled.begin(SSD1306_SWITCHCAPVCC, kOledAddress, false, false)) {
+    return false;
+  }
+  oled.setRotation(2);  // The front-panel mount inverts the display.
+  return true;
 }
 
 void showOled(Form form, const char* mode, const char* detail, uint16_t target) {
