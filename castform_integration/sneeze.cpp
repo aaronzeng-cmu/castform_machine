@@ -9,7 +9,7 @@
 #include <esp_timer.h>
 
 namespace {
-bool validThreshold(float value) { return value >= 0.30f && value <= 0.99f; }
+bool validThreshold(float value) { return value >= 0.10f && value <= 0.99f; }
 
 constexpr size_t hop = 320;
 struct Block { int16_t samples[hop]; uint32_t sequence; bool muted; };
@@ -393,7 +393,7 @@ const char* sneezeCommand(const String& verb, const String& first, const String&
       char* end;
       float t = strtof(second.c_str(), &end);
       if (*end || !validThreshold(t))
-        return "Use a number from 0.30 to 0.99, for example: sneeze threshold 0.85";
+        return "Use a number from 0.10 to 0.99, for example: sneeze threshold 0.85";
       if (!storeReady || prefs.putFloat("thr", t) != sizeof(t)) return saveError;
       portENTER_CRITICAL(&paramsLock);
       params.threshold = t;
