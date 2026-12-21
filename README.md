@@ -297,6 +297,8 @@ arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3 castform_v0
 
 Made by [Xiangjian (Aaron) Zeng](https://aaronzeng-cmu.github.io/) for How to Make (Almost) Anything, Fall 2026. The full write-up is on the [final project page](https://pub.cba.mit.edu/863.26/xiangjian.aaron.zeng/final_project/index.html).
 
+**Made with AI assistance.** This repository was built with Claude (Anthropic) and ChatGPT Codex (OpenAI). They wrote and reviewed much of the firmware, the sneeze model's training code and the tests. They also helped with the Fusion modeling and with debugging, and they prepared this README and the release. I built and tested the hardware and made the design decisions. My [AI usage log](https://pub.cba.mit.edu/863.26/xiangjian.aaron.zeng/ai_usage.html) lists the help week by week.
+
 - The code and the design files in this repository are released under the [MIT License](LICENSE).
 - The sneeze model was trained on the third-party datasets listed under [How it works](#how-it-works). Those datasets keep their own licences.
 - The chimes are short synthesized motifs from public-domain works by Grieg, Chopin and Tchaikovsky. The placeholder "Bless you!" is a Windows text-to-speech voice.
