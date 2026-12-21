@@ -1,0 +1,27 @@
+Item,Source,Used,Pack quantity,Pack USD,Installed USD,Notes
+MAX98357A amplifier,Amazon,1,2,7.43,3.72,I2S breakout
+WS2812B LEDs,Amazon,4,60,9.55,0.64,BTF-LIGHTING strip
+12 mm momentary button,Amazon,1,5,7.11,1.42,Dirvcp
+"5 V, 3 A adapter",Amazon,1,1,7.43,7.43,
+SPH0645LM4H microphone,Adafruit,1,1,6.95,6.95,"Product 3421, listed price"
+XIAO ESP32-S3 Sense,Fab p. 52,1,1,17.38,17.38,"113991115, Sense kit counted once"
+MG996R servo,Fab p. 75,1,6,26.99,4.50,B0BZ4NT2JC
+128 x 64 OLED,Fab p. 74,1,5,11.99,2.40,B09JWN8K99
+8 ohm speaker (estimate),Fab p. 72,1,1,1.74,1.74,PSR-57N08A01-AQ as a price reference only
+1206 resistors,Fab pp. 16-17,5,1,0.02,0.10,R1 to R5 on Rev B
+100 nF capacitors,Fab p. 19,3,1,0.08,0.24,"C2, C3, C6"
+10 uF capacitors,Fab p. 19,3,1,0.22,0.66,"C1, C5, C7"
+Power terminals,Fab p. 25,2,1,0.53,1.06,SM99S01VBNN05G7
+Vertical header pins,Fab p. 26,15,40,1.04,0.39,"J3, J5 and J9 cut from a 40-pin strip"
+4-pin header,Fab p. 27,1,1,0.34,0.34,J7
+2-pin socket,Fab p. 28,1,1,0.49,0.49,J6
+3-pin socket,Fab p. 29,1,1,0.68,0.68,J4
+M3 x 20 mm screws,Fab p. 59,8,100,7.08,0.57,Mast and controller mounts
+M3 x 10 mm screws,Fab p. 59,8,100,5.19,0.42,Speaker and tray mounts
+M3 hex nuts,Fab p. 61,12,100,5.45,0.65,"Mast, controller and speaker mounts"
+Nylon washers,Fab p. 62,4,100,3.81,0.15,Controller mounts
+Black and white PLA (g),Fab p. 2,380,1000,57.00,21.66,"Estimated from final STLs, 1 mm shell and 15% infill"
+Reversible Castform plush,Family gift,1,1,0.00,0.00,No purchase cost
+Estimated subtotal,,,,,73.59,Sum of displayed line costs
+"Rev B bare PCB, 3 mm acrylic, Schottky diode, servo header, 1000 uF capacitor, remaining hardware, jumper leads, thread, dress weights, tape and rubber feet",Fab stock,,,,,Excluded. Exact item price or quantity unknown
+PLA calculation,Final STL set,,,,,"Approximate shell volume as surface area x 1 mm, capped at part volume. Fill 15% of the remainder. PLA density 1.24 g/cm3. Excludes printed bottom, LED bridges, prototypes and supports."

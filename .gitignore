@@ -7,6 +7,6 @@
 .make-clip-*/
 __pycache__/
 .pytest_cache/
-/recordings/
+recordings/
 /tests/host/build/
 /castform_integration/bless_you_clip_local.h
